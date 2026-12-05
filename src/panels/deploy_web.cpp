@@ -411,6 +411,125 @@ static void HandleRequest(SOCKET s, const char *method, const char *path, const 
         return;
     }
 
+    // 高级功能二级菜单
+    if (!strcmp(path, "/api/adv/state"))
+    {
+        const int n = ArkWebAdvStateJson(big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/adv/scan"))
+    {
+        const int n = ArkWebAdvScan(big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/adv/select"))
+    {
+        char uids[24] = { 0 }, ch[48] = { 0 }, sks[16] = { 0 };
+        if (!GetParam(body, "uid", uids, sizeof(uids)))   GetParam(query, "uid", uids, sizeof(uids));
+        if (!GetParam(body, "char", ch, sizeof(ch)))      GetParam(query, "char", ch, sizeof(ch));
+        if (!GetParam(body, "skill", sks, sizeof(sks)))   GetParam(query, "skill", sks, sizeof(sks));
+        unsigned int uid = uids[0] ? (unsigned int)strtoul(uids, nullptr, 10) : 0;
+        int skill = sks[0] ? atoi(sks) : -1;
+        const int n = ArkWebAdvSelect(uid, ch, skill, big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/adv/drag"))
+    {
+        char ons[8] = { 0 }, sks[16] = { 0 };
+        if (!GetParam(body, "on", ons, sizeof(ons)))      GetParam(query, "on", ons, sizeof(ons));
+        if (!GetParam(body, "skill", sks, sizeof(sks)))   GetParam(query, "skill", sks, sizeof(sks));
+        const int n = ArkWebAdvSetDrag(ons[0] ? atoi(ons) : -1, sks[0] ? atoi(sks) : -1, big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/adv/bb_load"))
+    {
+        char sels[16] = { 0 };
+        if (!GetParam(body, "sel", sels, sizeof(sels))) GetParam(query, "sel", sels, sizeof(sels));
+        const int n = ArkWebAdvLoadBb(sels[0] ? atoi(sels) : -1, big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/adv/bb_add"))
+    {
+        char key[48] = { 0 };
+        if (!GetParam(body, "key", key, sizeof(key))) GetParam(query, "key", key, sizeof(key));
+        const int n = ArkWebAdvAddKey(key, big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/adv/bb_write"))
+    {
+        char sels[16] = { 0 }, spts[16] = { 0 }, skts[16] = { 0 };
+        char inis[24] = { 0 }, csts[24] = { 0 }, regs[24] = { 0 };
+        char pairs[2048] = { 0 };
+        if (!GetParam(body, "sel", sels, sizeof(sels)))             GetParam(query, "sel", sels, sizeof(sels));
+        if (!GetParam(body, "spType", spts, sizeof(spts)))          GetParam(query, "spType", spts, sizeof(spts));
+        if (!GetParam(body, "skillType", skts, sizeof(skts)))       GetParam(query, "skillType", skts, sizeof(skts));
+        if (!GetParam(body, "initSp", inis, sizeof(inis)))          GetParam(query, "initSp", inis, sizeof(inis));
+        if (!GetParam(body, "spCost", csts, sizeof(csts)))          GetParam(query, "spCost", csts, sizeof(csts));
+        if (!GetParam(body, "spRegen", regs, sizeof(regs)))         GetParam(query, "spRegen", regs, sizeof(regs));
+        if (!GetParam(body, "pairs", pairs, sizeof(pairs)))         GetParam(query, "pairs", pairs, sizeof(pairs));
+        const int sel = sels[0] ? atoi(sels) : -1;
+        const int spType = spts[0] ? atoi(spts) : -1;
+        const int skillType = skts[0] ? atoi(skts) : -1;
+        const int initSp = inis[0] ? atoi(inis) : -1;
+        const int spCost = csts[0] ? atoi(csts) : -1;
+        const float spRegen = regs[0] ? (float)atof(regs) : -1.0f;
+        const int n = ArkWebAdvWriteBb(sel, spType, skillType, initSp, spCost, spRegen, pairs, big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/adv/talent"))
+    {
+        char ons[8] = { 0 }, src[48] = { 0 };
+        if (!GetParam(body, "on", ons, sizeof(ons)))   GetParam(query, "on", ons, sizeof(ons));
+        if (!GetParam(body, "src", src, sizeof(src)))  GetParam(query, "src", src, sizeof(src));
+        const int n = ArkWebAdvSetTalent(ons[0] ? atoi(ons) : -1, src, big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/adv/char_talents"))
+    {
+        char ch[48] = { 0 };
+        if (!GetParam(query, "char", ch, sizeof(ch))) GetParam(body, "char", ch, sizeof(ch));
+        if (!ch[0]) { RespondText(s, "400 Bad Request", "missing char"); return; }
+        if (!ArkWebQuery(4, ch, big, WEB_JSON_MAX, 6000)) { RespondText(s, "504 Gateway Timeout", "timeout"); return; }
+        RespondJson(s, big);
+        return;
+    }
+    if (!strcmp(path, "/api/adv/talent_rule_add"))
+    {
+        char tgt[48] = { 0 }, src[48] = { 0 }, idxs[16] = { 0 };
+        if (!GetParam(body, "target", tgt, sizeof(tgt))) GetParam(query, "target", tgt, sizeof(tgt));
+        if (!GetParam(body, "src", src, sizeof(src)))       GetParam(query, "src", src, sizeof(src));
+        if (!GetParam(body, "idx", idxs, sizeof(idxs)))     GetParam(query, "idx", idxs, sizeof(idxs));
+        const int idx = idxs[0] ? atoi(idxs) : -1;
+        const int n = ArkWebAdvTalentRuleAdd(tgt, src, idx, big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/adv/talent_rule_del"))
+    {
+        char idxs[16] = { 0 }, clrs[8] = { 0 };
+        if (!GetParam(body, "idx", idxs, sizeof(idxs)))     GetParam(query, "idx", idxs, sizeof(idxs));
+        if (!GetParam(body, "clear", clrs, sizeof(clrs)))   GetParam(query, "clear", clrs, sizeof(clrs));
+        const int idx = idxs[0] ? atoi(idxs) : -1;
+        const int clr = clrs[0] ? atoi(clrs) : 0;
+        const int n = ArkWebAdvTalentRuleDel(idx, clr, big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/adv/reset"))
+    {
+        const int n = ArkWebAdvReset(big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+
     RespondText(s, "404 Not Found", "no such route");
 }
 
@@ -427,14 +546,41 @@ static DWORD WINAPI WebConnThread(LPVOID param)
     char *big = (char *)malloc(WEB_JSON_MAX);
     if (!buf || !big) { free(buf); free(big); g_ws.close(c); return 0; }
 
-    int len = 0;
+    int len = 0, hdrEnd = -1;
     while (len < cap - 1)
     {
         int r = g_ws.recv(c, buf + len, cap - 1 - len, 0);
         if (r <= 0) break;
         len += r;
         buf[len] = 0;
-        if (HttpFindHeaderEnd(buf, len) >= 0) break;
+        hdrEnd = HttpFindHeaderEnd(buf, len);
+        if (hdrEnd >= 0) break;
+    }
+    if (hdrEnd > 0)
+    {
+        int contentLen = 0;
+        for (int i = 0; i + 15 < hdrEnd; ++i)
+        {
+            if (i == 0 || buf[i - 1] == '\n')
+            {
+                if (_strnicmp(buf + i, "Content-Length:", 15) == 0)
+                {
+                    contentLen = atoi(buf + i + 15);
+                    break;
+                }
+            }
+        }
+        if (contentLen > 0)
+        {
+            int want = hdrEnd + contentLen;
+            if (want > cap - 1) want = cap - 1;
+            while (len < want)
+            {
+                int r = g_ws.recv(c, buf + len, want - len, 0);
+                if (r <= 0) break;
+                len += r;
+            }
+        }
     }
     buf[len] = 0;
 

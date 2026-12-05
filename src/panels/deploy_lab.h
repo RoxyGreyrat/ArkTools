@@ -37,5 +37,18 @@ void ArkWebCmdKillAura();
 void ArkWebCmdInstantWin();
 
 // 需要等结果的查询（转到 Tick 执行，最多阻塞 timeoutMs）
-// kind: 1 = 角色皮肤列表，2 = 角色技能列表
+// kind: 1 = 角色皮肤列表，2 = 角色技能列表，3 = 全干员列表，4 = 干员天赋列表
 int ArkWebQuery(int kind, const char *arg, char *out, int cap, int timeoutMs);
+
+// 高级功能二级菜单接口（卡组 / 拖放换技能 / 技能与天赋数值 / 复制天赋）
+int ArkWebAdvStateJson(char *out, int cap);
+int ArkWebAdvScan(char *out, int cap);
+int ArkWebAdvSelect(unsigned int uid, const char *charId, int skillIdx, char *out, int cap);
+int ArkWebAdvSetDrag(int on, int skillIdx, char *out, int cap);
+int ArkWebAdvLoadBb(int descSel, char *out, int cap);
+int ArkWebAdvAddKey(const char *key, char *out, int cap);
+int ArkWebAdvWriteBb(int descSel, int spType, int skillType, int initSp, int spCost, float spRegen, const char *pairs, char *out, int cap);
+int ArkWebAdvSetTalent(int on, const char *srcCharId, char *out, int cap);
+int ArkWebAdvTalentRuleAdd(const char *targetId, const char *srcId, int talentIdx, char *out, int cap);
+int ArkWebAdvTalentRuleDel(int idx, int clearAll, char *out, int cap);
+int ArkWebAdvReset(char *out, int cap);

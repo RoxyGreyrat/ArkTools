@@ -30,6 +30,7 @@ volatile LONG g_infSp = 0;        // 无限技力
 volatile LONG g_infCard = 0;      // 无限卡牌
 volatile LONG g_zeroCost = 0;     // 无限费用
 volatile LONG g_noRedeploy = 0;   // 无再部署时间
+volatile LONG g_anyDeploy = 0;    // 不限部署位置（地图任意地块可部署）
 volatile LONG g_atkOn = 0, g_defOn = 0, g_resOn = 0, g_speedOn = 0;
 volatile LONG g_aspdOn = 0;                                   // 攻速倍率
 float g_atkMul = 1.0f, g_defMul = 1.0f, g_resVal = -1.0f, g_speed = 1.0f;
@@ -80,6 +81,13 @@ Il2CppClass *g_attrCls = nullptr;
 Il2CppClass *g_skillCls = nullptr;
 Il2CppClass *g_deckCls = nullptr;
 Il2CppClass *g_cardCls = nullptr;
+Il2CppClass *g_tileCls = nullptr;
+Il2CppClass *g_buildCondCls = nullptr;
+MethodInfo *g_mTileIsHidden = nullptr;
+MethodInfo *g_mTileGetChar = nullptr;
+static void *g_origCardCheckBuildable = nullptr;
+static void *g_origBuildCondCheck7 = nullptr;
+static void *g_origBuildCondCheck8 = nullptr;
 
 MethodInfo *g_mGetValue = nullptr, *g_mSetHp = nullptr, *g_mGetHp = nullptr;
 MethodInfo *g_mGetSp = nullptr, *g_mSetSp = nullptr, *g_mGetMaxSp = nullptr;
@@ -530,7 +538,7 @@ void CfgPath()
 static bool IsOurRootKey(const char *k)
 {
     static const char *keys[] = {
-        "inv", "sp", "cards", "cost", "redeploy",
+        "inv", "sp", "cards", "cost", "redeploy", "anyDeploy",
         "atkOn", "atk", "defOn", "def", "resOn", "res",
         "speedOn", "speed", "aspdOn", "aspd", "atkAbs", "defAbs", "aspdAbs", "themeOn"
     };
@@ -602,8 +610,8 @@ void SaveSettings()
         fwrite(rootKeep, 1, ro, f);
         if (rootKeep[ro - 1] != '\n') fputc('\n', f);
     }
-    fprintf(f, "inv=%d\nsp=%d\ncards=%d\ncost=%d\nredeploy=%d\n",
-            (int)g_inv, (int)g_infSp, (int)g_infCard, (int)g_zeroCost, (int)g_noRedeploy);
+    fprintf(f, "inv=%d\nsp=%d\ncards=%d\ncost=%d\nredeploy=%d\nanyDeploy=%d\n",
+            (int)g_inv, (int)g_infSp, (int)g_infCard, (int)g_zeroCost, (int)g_noRedeploy, (int)g_anyDeploy);
     fprintf(f, "atkOn=%d\natk=%.2f\ndefOn=%d\ndef=%.2f\nresOn=%d\nres=%.1f\nspeedOn=%d\nspeed=%.2f\n",
             (int)g_atkOn, g_atkMul, (int)g_defOn, g_defMul, (int)g_resOn, g_resVal, (int)g_speedOn, g_speed);
     fprintf(f, "aspdOn=%d\naspd=%.2f\n", (int)g_aspdOn, g_aspdMul);
@@ -638,6 +646,7 @@ static int ParseSettingsFrom(const char *path)
         else if (!strcmp(k, "cards")) { g_infCard = v > 0.5f; ++got; }
         else if (!strcmp(k, "cost")) { g_zeroCost = v > 0.5f; ++got; }
         else if (!strcmp(k, "redeploy")) { g_noRedeploy = v > 0.5f; ++got; }
+        else if (!strcmp(k, "anyDeploy")) { g_anyDeploy = v > 0.5f; ++got; }
         else if (!strcmp(k, "atkOn")) { g_atkOn = v > 0.5f; ++got; }
         else if (!strcmp(k, "atk")) { g_atkMul = v; ++got; }
         else if (!strcmp(k, "defOn")) { g_defOn = v > 0.5f; ++got; }
@@ -676,8 +685,8 @@ void LoadSettings()
         }
     }
 
-    Log("[bt] 配置载入：inv=%d sp=%d cards=%d cost=%d redeploy=%d spd=%.2f theme=%d",
-        (int)g_inv, (int)g_infSp, (int)g_infCard, (int)g_zeroCost, (int)g_noRedeploy, g_speed, g_themeOn);
+    Log("[bt] 配置载入：inv=%d sp=%d cards=%d cost=%d redeploy=%d anyDeploy=%d spd=%.2f theme=%d",
+        (int)g_inv, (int)g_infSp, (int)g_infCard, (int)g_zeroCost, (int)g_noRedeploy, (int)g_anyDeploy, g_speed, g_themeOn);
 }
 
 // ---------------------------------------------------------------- 钩子实现
@@ -1054,6 +1063,79 @@ static long long DetourRespawnProgress(void *self)
     if (g_noRedeploy) return (long long)FP_ONE;
     return v;
 }
+
+// 不限部署位置：统一裁决一个地块是否放行
+// 返回: 1 = 可见空地块直接放行, 0 = 不可用(空指针/隐藏格), -1 = 已有单位占用(退回原逻辑处理叠放/装置)
+static int AnyDeployDecision(void *tile)
+{
+    if (!Plausible(tile)) return 0;
+    if (g_mTileIsHidden)
+    {
+        Il2CppObject *hd = ir::Invoke(g_mTileIsHidden, tile, nullptr);
+        if (hd && UnboxBool(hd)) return 0;
+    }
+    if (g_mTileGetChar)
+    {
+        Il2CppObject *occ = ir::Invoke(g_mTileGetChar, tile, nullptr);
+        if (Plausible(occ)) return -1;
+    }
+    return 1;
+}
+
+// 不限部署位置：接管 Deck.Card.CheckBuildable(Tile, checkHost, spawnManually, ignoreAdvancedBuildableMask)
+static bool DetourCardCheckBuildable(void *self, void *tile, bool checkHost, bool spawnManually, bool ignoreAdvancedBuildableMask, void *methodInfo)
+{
+    typedef bool (*Fn)(void *, void *, bool, bool, bool, void *);
+    Fn orig = (Fn)g_origCardCheckBuildable;
+    if (g_anyDeploy && spawnManually)
+    {
+        const int dec = AnyDeployDecision(tile);
+        if (dec >= 0) return dec != 0;
+    }
+    return orig ? orig(self, tile, checkHost, spawnManually, ignoreAdvancedBuildableMask, methodInfo) : false;
+}
+
+// 真正的统一入口（1）：BuildCondition.CheckBuildable(tile, sourceData, checkHost, spawnManually, overflowOccupiedCnt, operationSide, ignoreAdvancedBuildableMask)
+// BattleController.EnableBuildableHighlight（拖拽绿格高亮）、UIDragAndPutDownState._CheckBuildable（普通关部署）、
+// AutoChessDragState._CheckCharOrTokenBuildable（卫戍部署）全部直调此函数。
+static bool DetourBuildCondCheck7(void *self, void *tile, void *sourceData, bool checkHost,
+                                  bool spawnManually, bool overflowOccupiedCnt, int operationSide,
+                                  bool ignoreAdvancedBuildableMask, void *methodInfo)
+{
+    typedef bool (*Fn)(void *, void *, void *, bool, bool, bool, int, bool, void *);
+    Fn orig = (Fn)g_origBuildCondCheck7;
+    if (g_anyDeploy && spawnManually)
+    {
+        const int dec = AnyDeployDecision(tile);
+        if (dec >= 0)
+        {
+            static int s_log = 0;
+            if (dec == 1 && s_log < 6) { ++s_log; Log("[bt] 任意部署(chk7): tile=%p 放行", tile); }
+            return dec != 0;
+        }
+    }
+    return orig ? orig(self, tile, sourceData, checkHost, spawnManually, overflowOccupiedCnt, operationSide, ignoreAdvancedBuildableMask, methodInfo) : false;
+}
+
+// 真正的统一入口（2）：BuildCondition.CheckBuildable(tile, direction, spawnManually, overflowOccupiedCnt, sourceData, checkParams, operationSide, ignoreAdvancedBuildableMask)
+static bool DetourBuildCondCheck8(void *self, void *tile, int direction, bool spawnManually,
+                                  bool overflowOccupiedCnt, void *sourceData, unsigned char checkParams,
+                                  int operationSide, bool ignoreAdvancedBuildableMask, void *methodInfo)
+{
+    typedef bool (*Fn)(void *, void *, int, bool, bool, void *, unsigned char, int, bool, void *);
+    Fn orig = (Fn)g_origBuildCondCheck8;
+    if (g_anyDeploy && spawnManually)
+    {
+        const int dec = AnyDeployDecision(tile);
+        if (dec >= 0)
+        {
+            static int s_log = 0;
+            if (dec == 1 && s_log < 6) { ++s_log; Log("[bt] 任意部署(chk8): tile=%p 放行", tile); }
+            return dec != 0;
+        }
+    }
+    return orig ? orig(self, tile, direction, spawnManually, overflowOccupiedCnt, sourceData, checkParams, operationSide, ignoreAdvancedBuildableMask, methodInfo) : false;
+}
 // ---------------------------------------------------------------- 一次性动作
 // 无限费用：游戏线程通过原生 BattleController.SetCost 把真实费用写入上限（走游戏自身的 ObscuredInt 加密与 UI 事件）。
 static void ForceCostMax()
@@ -1324,7 +1406,14 @@ void ArkBattleReady()
     g_attrCls  = FindClassEx("Torappu.Battle.Attributes", "Torappu.Battle", "Attributes");
     g_skillCls = FindClassEx("Torappu.Battle.BasicSkill", "Torappu.Battle", "BasicSkill");
     g_deckCls  = FindClassEx("Torappu.Battle.Deck", "Torappu.Battle", "Deck");
-g_cardCls  = FindClassEx("Torappu.Battle.Deck_Card", "Torappu.Battle", "Deck_Card");
+    g_cardCls  = FindClassEx("Torappu.Battle.Deck_Card", "Torappu.Battle", "Deck_Card");
+    g_tileCls      = FindClassEx("Torappu.Battle.Tile", "Torappu.Battle", "Tile");
+    g_buildCondCls = FindClassEx("Torappu.Battle.BuildCondition", "Torappu.Battle", "BuildCondition");
+    if (g_tileCls)
+    {
+        g_mTileIsHidden = ir::ClassMethod(g_tileCls, "get_isHidden", 0);
+        g_mTileGetChar  = ir::ClassMethod(g_tileCls, "GetCharacter", 0);
+    }
 
     // AttributeType 的枚举值：ATK / DEF / MAGIC_RESISTANCE / ATTACK_SPEED
     // dump 里枚举只有名字，值靠反射读静态字面量；读不到才退回声明顺序。
@@ -1560,7 +1649,28 @@ g_cardCls  = FindClassEx("Torappu.Battle.Deck_Card", "Torappu.Battle", "Deck_Car
             MethodInfo *m = ir::ClassMethod(g_cardCls, "get_respawnProgress", 0);
             if (m) g_origRespawnProgress = il2cpp::hook::Detour(*(void **)m, (void *)DetourRespawnProgress);
         }
+        if (!g_origCardCheckBuildable)
+        {
+            MethodInfo *m = ir::ClassMethod(g_cardCls, "CheckBuildable", 4);
+            if (m && *(void **)m) g_origCardCheckBuildable = il2cpp::hook::Detour(*(void **)m, (void *)DetourCardCheckBuildable);
+        }
     }
+    if (g_buildCondCls)
+    {
+        if (!g_origBuildCondCheck7)
+        {
+            MethodInfo *m7 = ir::ClassMethod(g_buildCondCls, "CheckBuildable", 7);
+            if (m7 && *(void **)m7) g_origBuildCondCheck7 = il2cpp::hook::Detour(*(void **)m7, (void *)DetourBuildCondCheck7);
+        }
+        if (!g_origBuildCondCheck8)
+        {
+            MethodInfo *m8 = ir::ClassMethod(g_buildCondCls, "CheckBuildable", 8);
+            if (m8 && *(void **)m8) g_origBuildCondCheck8 = il2cpp::hook::Detour(*(void **)m8, (void *)DetourBuildCondCheck8);
+        }
+    }
+    Log("[bt] 任意部署钩子: buildCond=%p chk7=%p chk8=%p cardChk=%p tile=%p hidden=%p getChar=%p",
+        (void *)g_buildCondCls, g_origBuildCondCheck7, g_origBuildCondCheck8,
+        g_origCardCheckBuildable, (void *)g_tileCls, (void *)g_mTileIsHidden, (void *)g_mTileGetChar);
 
     Log("[bt] 就绪 钩子: GetValue=%p isUndeadable=%p setHp=%p getSp=%p setSp=%p spEnough=%p bcTs=%p cardState=%p cost=%p ready=%p",
         g_origGetValue, g_origUndeadable, g_origSetHp, g_origGetSp, g_origSetSp,
@@ -1827,13 +1937,13 @@ int ArkBattleStateJson(char *out, int cap)
 {
     if (!out || cap <= 0) return 0;
     const int n = snprintf(out, cap,
-        "{\"inv\":%d,\"sp\":%d,\"cards\":%d,\"cost\":%d,\"redeploy\":%d,"
+        "{\"inv\":%d,\"sp\":%d,\"cards\":%d,\"cost\":%d,\"redeploy\":%d,\"anyDeploy\":%d,"
         "\"atkOn\":%d,\"atk\":%.2f,\"defOn\":%d,\"def\":%.2f,"
         "\"resOn\":%d,\"res\":%.1f,\"speedOn\":%d,\"speed\":%.2f,"
         "\"aspdOn\":%d,\"aspd\":%.2f,"
         "\"atkAbs\":%.0f,\"defAbs\":%.0f,\"aspdAbs\":%.0f,"
         "\"st\":{\"ch\":%d,\"en\":%d,\"bc\":%d}}",
-        (int)g_inv, (int)g_infSp, (int)g_infCard, (int)g_zeroCost, (int)g_noRedeploy,
+        (int)g_inv, (int)g_infSp, (int)g_infCard, (int)g_zeroCost, (int)g_noRedeploy, (int)g_anyDeploy,
         (int)g_atkOn, g_atkMul, (int)g_defOn, g_defMul,
         (int)g_resOn, g_resVal, (int)g_speedOn, g_speed,
         (int)g_aspdOn, g_aspdMul,
@@ -1861,6 +1971,7 @@ void ArkBattleSet(const char *key, float v)
         InterlockedExchange(&g_cardNotify, 6);
     }
     else if (!strcmp(key, "redeploy")) { InterlockedExchange(&g_noRedeploy, v > 0.5f ? 1 : 0); InterlockedExchange(&g_cardNotify, 6); }
+    else if (!strcmp(key, "anyDeploy")){ InterlockedExchange(&g_anyDeploy, v > 0.5f ? 1 : 0); }
     else if (!strcmp(key, "atkOn"))    { InterlockedExchange(&g_atkOn, v > 0.5f ? 1 : 0); }
     else if (!strcmp(key, "defOn"))    { InterlockedExchange(&g_defOn, v > 0.5f ? 1 : 0); }
     else if (!strcmp(key, "resOn"))    { InterlockedExchange(&g_resOn, v > 0.5f ? 1 : 0); }

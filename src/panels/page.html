@@ -45,7 +45,9 @@ body{
 .brand-ico{
   width:28px;height:28px;display:flex;align-items:center;justify-content:center;flex:0 0 auto;
   background:rgba(0,216,255,.14);border:1px solid rgba(0,216,255,.48);color:var(--cy);
+  cursor:pointer;transition:.16s;
 }
+.brand-ico.on{background:rgba(0,216,255,.28);border-color:var(--cy);box-shadow:0 0 10px rgba(0,216,255,.45)}
 .brand{font-size:14px;font-weight:800;display:flex;align-items:center;gap:2px}
 .brand em{color:var(--cy);font-style:normal}
 .brand-sub{font-size:11px;color:var(--dim);margin-top:-1px}
@@ -189,6 +191,7 @@ input[type=number]:focus,input[type=text]:focus{outline:0;border-color:var(--cy)
 .btn:disabled{opacity:.45;cursor:not-allowed}
 .b-kill{background:linear-gradient(180deg,#FF5B5D,#C83539);box-shadow:0 6px 18px rgba(255,77,79,.22)}
 .b-win{background:linear-gradient(180deg,#28C7FF,#0B83C6);box-shadow:0 6px 18px rgba(0,216,255,.2)}
+.b-cy{background:linear-gradient(180deg,#1ED6FF,#0A7FC4);box-shadow:0 5px 14px rgba(0,216,255,.2)}
 .b-ok{background:linear-gradient(180deg,#22C55E,#159347);box-shadow:0 5px 14px rgba(34,197,94,.18)}
 .b-danger-soft{background:var(--s3);border:1px solid rgba(255,77,79,.42);color:#FF8A8B}
 .b-sec{background:var(--s3);border:1px solid var(--line2);color:var(--tx2)}
@@ -283,6 +286,70 @@ input[type=number]:focus,input[type=text]:focus{outline:0;border-color:var(--cy)
 }
 .toast.show{transform:translate(-50%,0);opacity:1}
 
+/* 高级功能二级页 */
+.adv-sel{
+  width:100%;background:var(--bg);border:1px solid var(--line2);border-radius:10px;
+  color:var(--tx);font-family:inherit;font-size:13.5px;padding:8px 10px;outline:0;
+}
+.adv-sel:focus{border-color:var(--cy)}
+.adv-cards{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:9px;max-height:210px;overflow:auto;padding-right:2px}
+.adv-card{
+  background:var(--s2);border:1px solid var(--line);border-radius:10px;padding:7px 8px;
+  color:var(--tx);text-align:left;font-family:inherit;cursor:pointer;transition:.14s;min-width:0;
+}
+.adv-card.on{border-color:rgba(0,216,255,.68);background:rgba(0,216,255,.13)}
+.adv-cname{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.adv-cmeta{display:flex;align-items:center;gap:4px;margin-top:3px;font-size:10.5px;color:var(--dim)}
+.adv-chip{padding:1px 5px;border-radius:5px;background:var(--bg);border:1px solid var(--line);line-height:1.25}
+.adv-card.on .adv-chip{border-color:rgba(0,216,255,.35);color:var(--cy)}
+.adv-skills{display:flex;flex-direction:column;gap:6px;margin-top:9px}
+.adv-tabs{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px}
+.adv-tab{
+  border:1px solid var(--line);background:var(--s2);color:var(--tx2);border-radius:9px;
+  padding:6px 12px;font-size:12.5px;font-weight:600;cursor:pointer;font-family:inherit;
+}
+.adv-tab.on{background:rgba(0,216,255,.16);border-color:rgba(0,216,255,.55);color:var(--cy)}
+.adv-desc{
+  margin-top:8px;padding:8px 10px;border-radius:10px;
+  background:rgba(0,216,255,.06);border:1px solid rgba(0,216,255,.22);
+  font-size:12px;line-height:1.5;color:var(--tx2);display:none;word-break:break-word;
+}
+.adv-spgrid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
+.adv-spnum{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin-top:8px}
+.adv-fld{background:var(--s2);border:1px solid var(--line);border-radius:10px;padding:7px 8px}
+.adv-fld label{display:block;font-size:11px;color:var(--dim);margin-bottom:4px}
+.adv-fld input[type=number]{width:100%;padding:5px 6px;font-size:13.5px}
+.adv-bbhdr{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:12px;margin-bottom:4px}
+.adv-bbrow{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;border-top:1px dashed var(--line)}
+.adv-bbl{min-width:0;flex:1}
+.adv-bbcn{font-size:13.5px;font-weight:600;color:var(--tx);display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.adv-bbraw{font-family:ui-monospace,Consolas,monospace;font-size:11px;color:var(--dim);margin-top:2px;word-break:break-all}
+.adv-unit{
+  font-size:10.5px;padding:1px 5px;border-radius:5px;font-weight:600;
+  background:rgba(255,184,0,.14);border:1px solid rgba(255,184,0,.4);color:var(--amb);
+}
+.adv-bbval{width:94px!important;flex:0 0 auto;padding:6px 8px!important;font-size:14px!important}
+.adv-bbval.dirty{border-color:var(--cy)!important;color:var(--cy)!important;background:rgba(0,216,255,.08)!important}
+.adv-tr-box{margin-top:10px;display:flex;flex-direction:column;gap:8px}
+.adv-tr-pick{background:var(--s2);border:1px solid var(--line);border-radius:11px;padding:9px 10px}
+.adv-tr-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
+.adv-tr-lbl{font-size:12px;color:var(--tx2);font-weight:600}
+.adv-tr-sel{font-size:11.5px;color:var(--cy);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:64%}
+.adv-tr-cand{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px;max-height:112px;overflow:auto}
+.adv-tr-chip{
+  border:1px solid var(--line);background:var(--bg);color:var(--tx2);border-radius:8px;
+  padding:4px 9px;font-size:12px;cursor:pointer;font-family:inherit;line-height:1.35;
+}
+.adv-tr-chip.on{border-color:rgba(0,216,255,.65);background:rgba(0,216,255,.14);color:var(--cy);font-weight:600}
+.adv-tr-rules{margin-top:10px;display:flex;flex-direction:column;gap:6px}
+.adv-tr-rule{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:var(--s2);
+}
+.adv-tr-rmain{min-width:0;flex:1}
+.adv-tr-rtitle{font-size:13px;font-weight:600;color:var(--tx);word-break:break-word}
+.adv-tr-rsub{font-size:11px;color:var(--dim);margin-top:2px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+
 ::-webkit-scrollbar{width:5px;height:5px}
 ::-webkit-scrollbar-thumb{background:#2B384C;border-radius:99px}
 </style>
@@ -292,7 +359,7 @@ input[type=number]:focus,input[type=text]:focus{outline:0;border-color:var(--cy)
 <div class="top">
   <div class="topline">
     <div class="brand-wrap">
-      <div class="brand-ico chamfer-sm">
+      <div class="brand-ico chamfer-sm" id="adv_entry" onclick="toggleAdv()" title="高级功能">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 22 8.5 22 15.5 12 22 2 15.5 2 8.5 12 2"/><path d="M12 22V12M22 8.5L12 12M2 8.5L12 12"/></svg>
       </div>
       <div>
@@ -326,7 +393,8 @@ input[type=number]:focus,input[type=text]:focus{outline:0;border-color:var(--cy)
     <div class="tile" id="tile_sp"><div class="tile-meta"><div class="tile-t">无限技力</div><div class="tile-s">技力充能即时就绪</div></div><span class="tile-led"></span></div>
     <div class="tile" id="tile_cards"><div class="tile-meta"><div class="tile-t">无限卡牌</div><div class="tile-s">部署不消耗待部署位</div></div><span class="tile-led"></span></div>
     <div class="tile" id="tile_cost"><div class="tile-meta"><div class="tile-t">无限费用</div><div class="tile-s">部署费用自动补满</div></div><span class="tile-led"></span></div>
-    <div class="tile wide" id="tile_redeploy"><div class="tile-meta"><div class="tile-t">无再部署时间</div><div class="tile-s">撤退或重伤后即刻重返战场</div></div><span class="tile-led"></span></div>
+    <div class="tile" id="tile_redeploy"><div class="tile-meta"><div class="tile-t">无再部署时间</div><div class="tile-s">撤退或重伤后即刻重返战场</div></div><span class="tile-led"></span></div>
+    <div class="tile" id="tile_anyDeploy"><div class="tile-meta"><div class="tile-t">不限部署位置</div><div class="tile-s">地图任意地块可部署</div></div><span class="tile-led"></span></div>
   </div>
 
   <div class="grid2">
@@ -558,6 +626,142 @@ input[type=number]:focus,input[type=text]:focus{outline:0;border-color:var(--cy)
   </div>
 </div>
 
+<!-- 隐藏二级页：高级功能 -->
+<div id="p_adv" style="display:none">
+  <div class="hud-bar">
+    <button class="btn b-sec b-sm" type="button" onclick="closeAdv()">← 返回</button>
+    <div style="text-align:center;min-width:0">
+      <div class="name" style="justify-content:center">高级功能</div>
+      <div class="sub prts-tag">ADVANCED // LAB</div>
+    </div>
+    <button class="btn b-danger-soft b-sm" type="button" onclick="advReset()">全部复位</button>
+  </div>
+
+  <!-- 复制天赋（局外即可配置，持久化保存） -->
+  <div class="card">
+    <div class="row">
+      <div style="min-width:0">
+        <div class="name"><span>复制天赋</span><span class="prts-tag sub">TALENT COPY</span></div>
+        <div class="sub">局外即可配置并自动保存 · 进关部署目标干员生效（支持召唤物）</div>
+      </div>
+      <div class="sw green" id="sw_adv_talent"><i></i></div>
+    </div>
+
+    <div class="adv-tr-box">
+      <div class="adv-tr-pick">
+        <div class="adv-tr-hd">
+          <span class="adv-tr-lbl">目标干员（获得天赋）</span>
+          <span class="adv-tr-sel" id="adv_tr_tgt_sel">未选择</span>
+        </div>
+        <input type="text" id="adv_tr_tgt_q" placeholder="搜索目标干员" autocomplete="off" oninput="advFilterOp('tgt')" onfocus="advFilterOp('tgt')" style="padding:7px 10px;font-size:13px">
+        <div class="adv-tr-cand" id="adv_tr_tgt_cand"></div>
+      </div>
+
+      <div class="adv-tr-pick">
+        <div class="adv-tr-hd">
+          <span class="adv-tr-lbl">来源干员（提供天赋）</span>
+          <span class="adv-tr-sel" id="adv_tr_src_sel">未选择</span>
+        </div>
+        <input type="text" id="adv_tr_src_q" placeholder="搜索来源干员" autocomplete="off" oninput="advFilterOp('src')" onfocus="advFilterOp('src')" style="padding:7px 10px;font-size:13px">
+        <div class="adv-tr-cand" id="adv_tr_src_cand"></div>
+
+        <div class="row mini" style="gap:8px;margin-top:8px;padding-top:8px">
+          <span class="sub" style="flex:0 0 auto">选择天赋</span>
+          <select class="adv-sel" id="adv_tr_talent" onchange="advRenderTalentDesc()">
+            <option value="-1">全部天赋</option>
+          </select>
+        </div>
+        <div class="adv-desc" id="adv_tr_desc" style="margin-top:6px"></div>
+      </div>
+
+      <div class="row" style="gap:8px">
+        <button class="btn b-cy chamfer-sm" type="button" style="flex:1;padding:9px 12px" onclick="advAddTalentRule()">添加规则</button>
+        <button class="btn b-danger-soft b-sm" id="adv_tr_clr_btn" type="button" style="display:none;flex:0 0 auto;padding:9px 12px" onclick="advDelTalentRule(-1,1)">清空规则</button>
+      </div>
+    </div>
+
+    <div class="adv-tr-rules" id="adv_tr_rules"></div>
+  </div>
+
+  <!-- 卡组扫描 -->
+  <div class="card">
+    <div class="row">
+      <div style="min-width:0">
+        <div class="name"><span>本局卡组</span><span class="prts-tag sub">DECK</span></div>
+        <div class="sub" id="adv_msg">入战后点击扫描以读取干员与技能</div>
+      </div>
+      <button class="btn b-cy b-sm chamfer-sm" type="button" onclick="advScan()">扫描卡组</button>
+    </div>
+    <div id="adv_cards" class="adv-cards"></div>
+  </div>
+
+  <!-- 局内携带技能 -->
+  <div class="card">
+    <div class="row">
+      <div style="min-width:0">
+        <div class="name"><span>拖放换技能</span><span class="prts-tag sub">SKILL SWAP</span></div>
+        <div class="sub">开启后将选中干员拖入战场，自动替换指定技能</div>
+      </div>
+      <div class="sw green" id="sw_adv_drag"><i></i></div>
+    </div>
+    <div id="adv_skills" class="adv-skills"></div>
+  </div>
+
+  <!-- 技能 / 天赋数值编辑 -->
+  <div class="card">
+    <div class="row">
+      <div class="name"><span>技能与天赋数值</span><span class="prts-tag sub">BLACKBOARD</span></div>
+      <span class="sub prts-num" id="adv_ov_cnt"></span>
+    </div>
+    <div class="adv-tabs" id="adv_obj_tabs"></div>
+    <div class="grid2" style="margin-top:10px;margin-bottom:6px">
+      <button class="btn b-sec" type="button" onclick="advLoadBb()">读取数值</button>
+      <button class="btn b-cy chamfer" type="button" onclick="advWriteBb()">写回数值</button>
+    </div>
+    <div class="sub" id="adv_bb_st" style="min-height:16px"></div>
+    <div class="adv-desc" id="adv_desc"></div>
+
+    <div id="adv_sp_box">
+      <div class="adv-spgrid">
+        <div>
+          <div class="sub" style="margin-bottom:4px">回复方式</div>
+          <select class="adv-sel" id="adv_spType">
+            <option value="1">自动回复</option>
+            <option value="2">攻击回复</option>
+            <option value="4">受击回复</option>
+          </select>
+        </div>
+        <div>
+          <div class="sub" style="margin-bottom:4px">触发方式</div>
+          <select class="adv-sel" id="adv_skType">
+            <option value="0">被动</option>
+            <option value="1">手动触发</option>
+            <option value="2">自动触发</option>
+          </select>
+        </div>
+      </div>
+      <div class="adv-spnum">
+        <div class="adv-fld"><label>初始技力</label><input type="number" class="prts-num" id="adv_initSp" step="1" inputmode="numeric"></div>
+        <div class="adv-fld"><label>所需技力</label><input type="number" class="prts-num" id="adv_spCost" step="1" inputmode="numeric"></div>
+        <div class="adv-fld"><label>每秒回复</label><input type="number" class="prts-num" id="adv_spRegen" step="0.1" inputmode="decimal"></div>
+      </div>
+    </div>
+
+    <div class="adv-bbhdr" id="adv_bb_hdr" style="display:none">
+      <div class="sub" style="display:flex;align-items:center;gap:6px">
+        <span style="color:var(--tx2);font-weight:600">字段参数列表</span>
+        <span class="badge-pill prts-num" id="adv_dirty_cnt" style="display:none"></span>
+      </div>
+      <button class="btn b-sec b-sm" id="adv_undo_btn" type="button" style="display:none;padding:3px 9px;font-size:11.5px" onclick="advUndoBb()">撤销改动</button>
+    </div>
+    <div id="adv_bb_rows" style="margin-top:6px"></div>
+    <div class="row mini" style="gap:7px">
+      <input type="text" id="adv_add_key" placeholder="手动添加键名" style="padding:7px 10px;font-size:13px">
+      <button class="btn b-sec b-sm" type="button" style="flex:0 0 auto" onclick="advAddKey()">添加</button>
+    </div>
+  </div>
+</div>
+
 <!-- 底部抽屉（干员时装选择） -->
 <div class="sheet-wrap" id="skinSheetWrap">
   <div class="sheet-mask" onclick="closeSkinSheet()"></div>
@@ -597,7 +801,7 @@ input[type=number]:focus,input[type=text]:focus{outline:0;border-color:var(--cy)
 <div class="toast" id="toast"></div>
 
 <script>
-var S={inv:0,sp:0,cards:0,cost:0,redeploy:0,atkOn:0,atk:1,defOn:0,def:1,resOn:0,res:30,speedOn:0,speed:1,aspdOn:0,aspd:1,atkAbs:-1,defAbs:-1,aspdAbs:-1},
+var S={inv:0,sp:0,cards:0,cost:0,redeploy:0,anyDeploy:0,atkOn:0,atk:1,defOn:0,def:1,resOn:0,res:30,speedOn:0,speed:1,aspdOn:0,aspd:1,atkAbs:-1,defAbs:-1,aspdAbs:-1},
     skinOn=0, DRAG={}, STAT_PRESETS={atk:[1,2,5,10],def:[1,2,5,10],aspd:[1,2,5,20]};
 function $(i){return document.getElementById(i)}
 function q(k,v){return '/api/b/set?k='+k+'&v='+v}
@@ -633,9 +837,9 @@ function act(a){
 
 function paint(){
   var actCnt=0;
-  ['inv','sp','cards','cost','redeploy'].forEach(function(k){
+  ['inv','sp','cards','cost','redeploy','anyDeploy'].forEach(function(k){
     var on=!!S[k]; if(on) ++actCnt;
-    $('tile_'+k).className='tile'+(k==='redeploy'?' wide':'')+(on?' on':'');
+    $('tile_'+k).className='tile'+(on?' on':'');
   });
   ['speedOn','atkOn','defOn','aspdOn','resOn'].forEach(function(k){if(S[k]) ++actCnt});
   $('act_cnt').textContent=actCnt;
@@ -695,7 +899,7 @@ function paint(){
 function loadB(){
   gj('/api/b/state').then(function(j){
     if(typeof j.inv==='undefined') throw 0;
-    S.inv=!!j.inv;S.sp=!!j.sp;S.cards=!!j.cards;S.cost=!!j.cost;S.redeploy=!!j.redeploy;
+    S.inv=!!j.inv;S.sp=!!j.sp;S.cards=!!j.cards;S.cost=!!j.cost;S.redeploy=!!j.redeploy;S.anyDeploy=!!j.anyDeploy;
     S.atkOn=!!j.atkOn;S.defOn=!!j.defOn;S.speedOn=!!j.speedOn;S.resOn=!!j.resOn;S.aspdOn=!!j.aspdOn;
     S.atk=j.atk;S.def=j.def;S.res=j.res;S.speed=j.speed;S.aspd=j.aspd;
     S.atkAbs=(typeof j.atkAbs==='number')?j.atkAbs:-1;
@@ -715,7 +919,7 @@ function loadB(){
   });
 }
 
-['inv','sp','cards','cost','redeploy'].forEach(function(k){
+['inv','sp','cards','cost','redeploy','anyDeploy'].forEach(function(k){
   $('tile_'+k).onclick=function(){
     var nv=S[k]?0:1; S[k]=!!nv; paint();
     fetch(q(k,nv)).then(loadB);
@@ -728,7 +932,7 @@ function loadB(){
   };
 });
 function resetAllBattle(){
-  var keys=['inv','sp','cards','cost','redeploy','speedOn','atkOn','defOn','aspdOn','resOn'], reqs=[];
+  var keys=['inv','sp','cards','cost','redeploy','anyDeploy','speedOn','atkOn','defOn','aspdOn','resOn'], reqs=[];
   keys.forEach(function(k){
     if(S[k]){ S[k]=false; reqs.push(fetch(q(k,0))); }
   });
@@ -1025,11 +1229,468 @@ function loadBondBoost(){
   });
 }
 
+var ADV_OPEN=false, CUR_TAB='battle', ADV=null, ADV_ORIG={}, ADV_TR_TGT=null, ADV_TR_SRC=null, ADV_SRC_TALENTS=[];
+
+/* Blackboard 两层中文字典：精确键表 + 下划线词根表 */
+var BB_DICT={
+  atk:'攻击力加成',def:'防御力加成',max_hp:'生命上限加成',hp:'生命值加成',
+  attack_speed:'攻击速度加成',aspd:'攻击速度',base_attack_time:'攻击间隔调整',
+  magic_resistance:'法术抗性加成',res:'法术抗性',block_cnt:'阻挡数增加',
+  cost:'部署费用变化',respawn_time:'再部署时间',move_speed:'移动速度倍率',
+  weight:'重量调整',taunt_level:'嘲讽等级',max_deck_stack_cnt:'卡组最大堆叠',
+  atk_scale:'攻击倍率',damage_scale:'伤害倍率',dmg_scale:'伤害倍率',
+  magic_dmg_scale:'法术伤害倍率',magic_damage_scale:'法术伤害倍率',
+  physic_dmg_scale:'物理伤害倍率',physical_damage_scale:'物理伤害倍率',
+  pure_damage_scale:'真实伤害倍率',heal_scale:'治疗倍率',
+  crit_rate:'暴击率',prob:'触发概率',crit_scale:'暴击伤害倍率',
+  fragile:'脆弱增伤倍率',damage_reduction:'伤害减免比例',dmg_reduction:'伤害减免比例',
+  def_penetrate:'无视防御比例',def_penetrate_fixed:'无视固定防御',
+  magic_resist_penetrate:'无视法抗比例',magic_resist_penetrate_fixed:'无视固定法抗',
+  ep_damage:'元素损伤',ep_damage_scale:'元素损伤倍率',
+  burn_damage:'灼燃损伤',necrosis_damage:'凋亡损伤',nervous_damage:'神经损伤',
+  duration:'持续时间（秒）',interval:'触发间隔（秒）',delay:'延迟时间（秒）',
+  max_target:'最大目标数',target_cnt:'目标数量',max_count:'最大次数',
+  cnt:'次数 / 数量',count:'数量',times:'触发次数',
+  range_radius:'作用半径',radius:'范围半径',half_width:'半宽范围',
+  ammo:'弹药数量',ammo_cnt:'弹药装填数',max_stack:'最大叠层数',max_stack_cnt:'最大叠层数',
+  sp:'技力数值',init_sp:'初始技力',sp_cost:'所需技力',sp_recovery_per_sec:'每秒技力回复',
+  hp_recovery_per_sec:'每秒生命回复',hp_recovery_per_sec_by_max_hp:'每秒最大生命回复比',
+  shield:'护盾值',barrier:'屏障吸收值',shield_scale:'护盾倍率',
+  stun:'眩晕时间（秒）',freeze:'冻结时间（秒）',cold:'寒冷时间（秒）',
+  levitate:'浮空时间（秒）',bind:'束缚时间（秒）',slow:'停顿 / 减速时间',
+  silence:'沉默时间（秒）',sleep:'沉睡时间（秒）',sluggish:'停顿时间（秒）',
+  dodge:'闪避概率',physical_dodge:'物理闪避率',magic_dodge:'法术闪避率',
+  force:'推拉力度等级',force_level:'推拉力度',pull_force:'拉扯力度',push_force:'推开力度',
+  sp_gain:'获得技力',sp_on_hit:'受击 / 命中回复技力',cost_gain:'回复部署费用',
+  heatwave_atk_scale:'热浪攻击倍率',normal_interval:'常规触发间隔',overload_interval:'过载触发间隔',
+  wave_speed:'波浪移动速度',normal_half_width:'常规波半宽',overload_half_width:'过载波半宽',
+  projectile_range:'投射物射程',random_birth_delay:'随机生成延迟',wave_exit_distance:'波浪离场距离',
+  same_wave_repeat_damage_scale:'同波重复伤害倍率',
+  burn_scale:'灼燃倍率',burn_duration:'灼燃持续时间',
+  talent_atk:'天赋攻击加成',talent_def:'天赋防御加成',talent_aspd:'天赋攻速加成'
+};
+
+var BB_TOK={
+  atk:'攻击',def:'防御',hp:'生命',max:'最大',min:'最小',sp:'技力',ep:'元素',
+  scale:'倍率',ratio:'比例',rate:'概率',prob:'概率',chance:'概率',
+  damage:'伤害',dmg:'伤害',heal:'治疗',recovery:'回复',regen:'回复',
+  speed:'速度',aspd:'攻速',interval:'间隔',duration:'持续时间',delay:'延迟',
+  time:'时间',cd:'冷却',cooldown:'冷却',cost:'费用',respawn:'再部署',
+  block:'阻挡',target:'目标',cnt:'数',count:'数',times:'次数',num:'数量',
+  stack:'叠层',layer:'层数',level:'等级',rank:'阶',phase:'阶段',stage:'阶段',
+  range:'范围',radius:'半径',width:'宽度',half:'半',distance:'距离',height:'高度',
+  normal:'常规',overload:'过载',overclock:'过载',extra:'额外',bonus:'额外',
+  init:'初始',base:'基础',add:'增加',plus:'增加',gain:'获取',reduce:'降低',reduction:'减免',
+  penetrate:'穿透',ignore:'无视',fixed:'固定',percent:'百分比',
+  crit:'暴击',fragile:'脆弱',shield:'护盾',barrier:'屏障',dodge:'闪避',
+  stun:'眩晕',freeze:'冻结',cold:'寒冷',levitate:'浮空',bind:'束缚',
+  slow:'减速',silence:'沉默',sleep:'沉睡',sluggish:'停顿',
+  burn:'灼燃',necrosis:'凋亡',nervous:'神经',poison:'剧毒',bleed:'流血',
+  physic:'物理',physical:'物理',magic:'法术',magical:'法术',pure:'真实',real:'真实',
+  true:'真实',heatwave:'热浪',wave:'波浪',projectile:'投射物',bullet:'弹药',ammo:'弹药',
+  birth:'生成',spawn:'召唤',exit:'离场',die:'死亡',dead:'死亡',kill:'击杀',
+  hit:'命中',attack:'攻击',cast:'施放',skill:'技能',talent:'天赋',trait:'特性',
+  token:'召唤物',summon:'召唤',drone:'无人机',trap:'装置',melee:'近战',ranged:'远程',
+  air:'空中',ground:'地面',fly:'飞行',elite:'精英',boss:'领袖',enemy:'敌人',ally:'友方',
+  self:'自身',owner:'持有者',aura:'光环',buff:'增益',debuff:'减益',
+  same:'同源',repeat:'重复',per:'每',sec:'秒',second:'秒',percent_hp:'生命比例',
+  move:'移动',force:'力度',push:'推开',pull:'拉扯',shift:'位移',
+  taunt:'嘲讽',stealth:'隐匿',camouflage:'迷彩',invincible:'无敌',
+  resist:'抗性',resistance:'抗性',armor:'护甲',weight:'重量',ammo_cnt:'弹药数',
+  trigger:'触发',threshold:'阈值',limit:'上限',cap:'上限',step:'阶',
+  first:'首次',final:'最终',total:'总',all:'全部',single:'单体',splash:'溅射',aoe:'范围',
+  left:'剩余',remain:'剩余',start:'初始',end:'结束',refresh:'刷新',charge:'充能'
+};
+
+function translateBbKey(k){
+  if(!k) return '';
+  var low=k.toLowerCase();
+  if(BB_DICT[low]) return BB_DICT[low];
+  var norm=low.replace(/\[[^\]]*\]/g,'').replace(/[.-]+/g,'_');
+  if(BB_DICT[norm]) return BB_DICT[norm];
+  var parts=norm.split('_').filter(function(p){return !!p});
+  var out=[], unk=0;
+  for(var i=0;i<parts.length;i++){
+    var p=parts[i];
+    if(/^\d+$/.test(p)){ out.push(p); continue; }
+    if(BB_TOK[p]){
+      var tr=BB_TOK[p];
+      if(!out.length || out[out.length-1]!==tr) out.push(tr);
+    } else {
+      ++unk;
+      out.push(p);
+    }
+  }
+  if(!out.length || unk===parts.length) return k;
+  return out.join('');
+}
+function isPctKey(k,desc){
+  if(!desc) return false;
+  var esc=k.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+  return new RegExp('\\{'+esc+'(?::[^}]*%)?\\}','i').test(desc) && new RegExp('\\{'+esc+':[^}]*%\\}','i').test(desc);
+}
+
+function syncView(){
+  $('adv_entry').className='brand-ico chamfer-sm'+(ADV_OPEN?' on':'');
+  ['battle','skin','ac'].forEach(function(k){$('p_'+k).style.display=(!ADV_OPEN && k===CUR_TAB)?'':'none'});
+  $('p_adv').style.display=ADV_OPEN?'':'none';
+  document.querySelector('.dock').style.display=ADV_OPEN?'none':'';
+}
+function toggleAdv(){
+  ADV_OPEN=!ADV_OPEN;
+  syncView();
+  window.scrollTo(0,0);
+  if(ADV_OPEN) advFetch();
+}
+function closeAdv(){
+  ADV_OPEN=false;
+  syncView();
+  window.scrollTo(0,0);
+}
+function advUpdateDirtyUI(){
+  var dirty=0;
+  document.querySelectorAll('#adv_bb_rows .adv-bbval').forEach(function(inp){
+    var k=inp.dataset.key, orig=ADV_ORIG[k];
+    var cur=parseFloat(inp.value);
+    var isChg=(typeof orig==='number' && isFinite(cur) && Math.abs(cur-orig)>0.0001);
+    inp.className='prts-num adv-bbval'+(isChg?' dirty':'');
+    if(isChg) ++dirty;
+  });
+  $('adv_dirty_cnt').style.display=dirty?'':'none';
+  $('adv_dirty_cnt').textContent='已改 '+dirty+' 项';
+  $('adv_undo_btn').style.display=dirty?'':'none';
+}
+function advUndoBb(){
+  document.querySelectorAll('#adv_bb_rows .adv-bbval').forEach(function(inp){
+    var k=inp.dataset.key;
+    if(typeof ADV_ORIG[k]==='number') inp.value=ADV_ORIG[k];
+  });
+  advUpdateDirtyUI();
+  toast('已恢复本轮读取数值');
+}
+function advRender(j){
+  ADV=j||{};
+  var cards=j.cards||[];
+  var curName='';
+  cards.forEach(function(c){
+    if((j.targetUid && c.uid===j.targetUid)||(!j.targetUid && c.id===j.targetChar)) curName=c.name||c.id;
+  });
+  if(cards.length && curName) $('adv_msg').textContent='已扫描 '+cards.length+' 名 · 当前目标：'+curName;
+  else $('adv_msg').textContent=j.msg||(j.live?'已接入当前作战，点击右侧扫描卡组':'请先进入作战关卡后扫描卡组');
+
+  $('adv_bb_st').textContent=j.bbStatus||'尚未读取';
+  $('adv_ov_cnt').textContent=j.ovCount?('已缓存覆盖 '+j.ovCount+' 项'):'';
+  $('sw_adv_drag').className='sw green'+(j.dragOn?' on':'');
+  $('sw_adv_talent').className='sw green'+(j.copyTalent?' on':'');
+
+  /* 描述参考框 */
+  var descEl=$('adv_desc');
+  if(j.desc && j.desc.trim()){
+    descEl.style.display='block';
+    descEl.textContent=j.desc.trim();
+  } else {
+    descEl.style.display='none';
+    descEl.textContent='';
+  }
+
+  /* 卡组干员 */
+  var cbox=$('adv_cards'); cbox.innerHTML='';
+  if(!cards.length){
+    cbox.innerHTML='<div class="sub" style="grid-column:span 3;padding:6px 0">暂无已扫描卡组</div>';
+  } else {
+    cards.forEach(function(c){
+      var b=document.createElement('button'); b.type='button';
+      var hit=(j.targetUid && c.uid===j.targetUid) || (!j.targetUid && c.id===j.targetChar);
+      b.className='adv-card chamfer-sm'+(hit?' on':'');
+      b.innerHTML='<div class="adv-cname"></div><div class="adv-cmeta prts-num"><span class="adv-chip"></span><span class="adv-chip"></span></div>';
+      b.firstChild.textContent=c.name||c.id;
+      b.lastChild.firstChild.textContent='技'+((c.skill||0)+1);
+      b.lastChild.lastChild.textContent='天'+(c.talents||0);
+      b.onclick=(function(cc){return function(){advSelect(cc.uid,cc.id,cc.skill)}})(c);
+      cbox.appendChild(b);
+    });
+  }
+
+  /* 技能列表 */
+  var sbox=$('adv_skills'); sbox.innerHTML='';
+  var sks=j.skills||[];
+  if(!sks.length){
+    sbox.innerHTML='<div class="sub" style="padding:4px 0">先选中上方卡组中的干员以加载技能</div>';
+  } else {
+    sks.forEach(function(s){
+      var hit=(j.skillIdx===s.i);
+      var b=document.createElement('button'); b.type='button';
+      b.className='opcard'+(hit?' has':'');
+      b.style.padding='8px 11px';
+      b.innerHTML='<div class="opname"></div><span class="optag'+(hit?' on':'')+'">'+(hit?'已选':'切换')+'</span>';
+      b.firstChild.textContent=(s.i+1)+' 技能 · '+(s.name||('skill_'+(s.i+1)));
+      b.onclick=(function(idx){return function(){advPickSkill(idx)}})(s.i);
+      sbox.appendChild(b);
+    });
+  }
+
+  /* 编辑对象切换 */
+  var tbox=$('adv_obj_tabs'); tbox.innerHTML='';
+  var tn=Math.max(0,Math.min(4,j.talents||0)), objs=[{i:0,t:'当前技能'}];
+  for(var ti=1;ti<=tn;++ti) objs.push({i:ti,t:'天赋'+ti});
+  var sel=j.descSel||0; if(sel>tn) sel=0;
+  objs.forEach(function(o){
+    var b=document.createElement('button'); b.type='button';
+    b.className='adv-tab'+(sel===o.i?' on':'');
+    b.textContent=o.t;
+    b.onclick=(function(oi){return function(){advLoadBb(oi)}})(o.i);
+    tbox.appendChild(b);
+  });
+
+  /* 技能专属参数 */
+  $('adv_sp_box').style.display=(sel<=0)?'':'none';
+  if(sel<=0){
+    var spt=j.spType||1;
+    if(spt!==1 && spt!==2 && spt!==4) spt=1;
+    $('adv_spType').value=String(spt);
+    var skt=(typeof j.skillType==='number')?j.skillType:1;
+    if(skt<0 || skt>2) skt=1;
+    $('adv_skType').value=String(skt);
+    $('adv_initSp').value=(typeof j.initSp==='number')?j.initSp:-1;
+    $('adv_spCost').value=(typeof j.spCost==='number')?j.spCost:-1;
+    $('adv_spRegen').value=(typeof j.spRegen==='number')?Number(j.spRegen.toFixed(2)):-1;
+  }
+
+  /* Blackboard 键值（带中文字典翻译 + 原键对照 + 改动高亮） */
+  var bbox=$('adv_bb_rows'); bbox.innerHTML='';
+  var bbs=j.bb||[];
+  ADV_ORIG={};
+  $('adv_bb_hdr').style.display=bbs.length?'flex':'none';
+  if(!bbs.length){
+    bbox.innerHTML='<div class="sub" style="padding:4px 0">暂无已读取键名，点「读取数值」加载</div>';
+    $('adv_dirty_cnt').style.display='none';
+    $('adv_undo_btn').style.display='none';
+  } else {
+    bbs.forEach(function(item){
+      ADV_ORIG[item.k]=Number(item.v);
+      var cn=translateBbKey(item.k);
+      var pct=isPctKey(item.k,j.desc||'');
+      var row=document.createElement('div'); row.className='adv-bbrow';
+      row.innerHTML='<div class="adv-bbl"><div class="adv-bbcn"><span></span></div><div class="adv-bbraw"></div></div><input type="number" class="prts-num adv-bbval" step="0.01" inputmode="decimal">';
+      row.firstChild.firstChild.firstChild.textContent=cn;
+      if(pct){
+        var u=document.createElement('span'); u.className='adv-unit'; u.textContent='比例 %';
+        row.firstChild.firstChild.appendChild(u);
+      }
+      row.firstChild.lastChild.textContent=(cn===item.k)?('原字段：'+item.k):item.k;
+      row.lastChild.dataset.key=item.k;
+      row.lastChild.value=item.v;
+      row.lastChild.oninput=advUpdateDirtyUI;
+      bbox.appendChild(row);
+    });
+    advUpdateDirtyUI();
+  }
+
+  /* 跨干员复制天赋规则列表（局外持久化） */
+  var rules=j.talentRules||[];
+  var rbox=$('adv_tr_rules'); rbox.innerHTML='';
+  $('adv_tr_clr_btn').style.display=rules.length?'':'none';
+  if(!rules.length){
+    rbox.innerHTML='<div class="sub" style="padding:4px 0">暂无规则，请在上方搜索目标与来源干员并添加</div>';
+  } else {
+    rules.forEach(function(r){
+      var row=document.createElement('div'); row.className='adv-tr-rule';
+      row.innerHTML='<div class="adv-tr-rmain"><div class="adv-tr-rtitle"></div><div class="adv-tr-rsub"><span></span></div></div><button class="btn b-danger-soft b-sm" type="button" style="flex:0 0 auto;padding:5px 10px">删除</button>';
+      row.firstChild.firstChild.textContent=(r.targetName||r.target)+' ← '+(r.srcName||r.src)+' · '+(r.talentName||(r.idx<0?'全部天赋':'天赋'+(r.idx+1)));
+      row.firstChild.lastChild.firstChild.textContent=r.target+' ← '+r.src;
+      if(r.token){
+        var b=document.createElement('span'); b.className='adv-unit'; b.textContent='含召唤物';
+        row.firstChild.lastChild.appendChild(b);
+      }
+      row.lastChild.onclick=(function(idx){return function(){advDelTalentRule(idx,0)}})(r.i);
+      rbox.appendChild(row);
+    });
+  }
+}
+function advEnsureChars(cb){
+  if(CHARS && CHARS.length){if(cb)cb();return}
+  gj('/api/chars').then(function(j){CHARS=j.list||[];if(cb)cb()}).catch(function(){});
+}
+function advFilterOp(which){
+  var qv=($('adv_tr_'+which+'_q').value||'').trim().toLowerCase();
+  var box=$('adv_tr_'+which+'_cand'); box.innerHTML='';
+  if(!CHARS||!CHARS.length){
+    box.innerHTML='<span class="sub">正在加载全干员表…</span>';
+    advEnsureChars(function(){advFilterOp(which)});
+    return;
+  }
+  if(!qv){
+    box.innerHTML='<span class="sub">键入干员中文名或代号快速筛选</span>';
+    return;
+  }
+  var cur=which==='tgt'?ADV_TR_TGT:ADV_TR_SRC;
+  var n=0;
+  for(var i=0;i<CHARS.length && n<12;i++){
+    var c=CHARS[i], nm=c.name||c.id, id=c.id||'';
+    if(nm.toLowerCase().indexOf(qv)<0 && id.toLowerCase().indexOf(qv)<0) continue;
+    var b=document.createElement('button'); b.type='button';
+    b.className='adv-tr-chip'+(cur && cur.id===id?' on':'');
+    b.textContent=nm;
+    b.onclick=(function(w,cc){return function(){advPickOp(w,cc.id,cc.name||cc.id)}})(which,c);
+    box.appendChild(b);
+    ++n;
+  }
+  if(!n) box.innerHTML='<span class="sub">未找到匹配干员</span>';
+}
+function advPickOp(which,id,name){
+  if(which==='tgt'){
+    ADV_TR_TGT={id:id,name:name};
+    $('adv_tr_tgt_sel').textContent=name+' ('+id+')';
+  } else {
+    ADV_TR_SRC={id:id,name:name};
+    $('adv_tr_src_sel').textContent=name+' ('+id+')';
+    advFetchSrcTalents(id);
+  }
+  advFilterOp(which);
+}
+function advFetchSrcTalents(srcId){
+  var sel=$('adv_tr_talent');
+  sel.innerHTML='<option value="-1">加载中…</option>';
+  ADV_SRC_TALENTS=[];
+  $('adv_tr_desc').style.display='none';
+  gj('/api/adv/char_talents?char='+encodeURIComponent(srcId)).then(function(j){
+    var ts=(j&&j.talents)||[];
+    ADV_SRC_TALENTS=ts;
+    sel.innerHTML='';
+    var oAll=document.createElement('option'); oAll.value='-1';
+    oAll.textContent='全部天赋（共 '+ts.length+' 项）';
+    sel.appendChild(oAll);
+    ts.forEach(function(t){
+      var op=document.createElement('option');
+      op.value=String(t.i);
+      op.textContent='天赋'+(t.i+1)+' · '+(t.name||('天赋'+(t.i+1)))+(t.tokenKey?' [召唤]':'');
+      sel.appendChild(op);
+    });
+    if(ts.length) sel.value=String(ts[0].i);
+    advRenderTalentDesc();
+  }).catch(function(){
+    sel.innerHTML='<option value="-1">全部天赋</option>';
+  });
+}
+function advRenderTalentDesc(){
+  var v=parseInt($('adv_tr_talent').value);
+  var dEl=$('adv_tr_desc');
+  var hit=null;
+  if(v>=0){
+    for(var i=0;i<ADV_SRC_TALENTS.length;i++)
+      if(ADV_SRC_TALENTS[i].i===v){hit=ADV_SRC_TALENTS[i];break}
+  } else if(ADV_SRC_TALENTS.length){
+    dEl.style.display='block';
+    dEl.textContent='将同时附加来源干员的全部 '+ADV_SRC_TALENTS.length+' 个天赋及其召唤物组件。';
+    return;
+  }
+  if(hit && hit.desc){
+    dEl.style.display='block';
+    dEl.textContent=hit.desc+(hit.tokenKey?('（含召唤物：'+hit.tokenKey+'）'):'');
+  } else {
+    dEl.style.display='none';
+    dEl.textContent='';
+  }
+}
+function advAddTalentRule(){
+  if(!ADV_TR_TGT||!ADV_TR_TGT.id){toast('请先选择目标干员');return}
+  if(!ADV_TR_SRC||!ADV_TR_SRC.id){toast('请先选择来源干员');return}
+  var idx=$('adv_tr_talent').value||'-1';
+  var body='target='+encodeURIComponent(ADV_TR_TGT.id)+'&src='+encodeURIComponent(ADV_TR_SRC.id)+'&idx='+encodeURIComponent(idx);
+  post('/api/adv/talent_rule_add',body).then(function(r){return r.json()}).then(function(j){
+    advRender(j);
+    toast('已添加并保存天赋规则');
+  }).catch(function(){toast('添加失败')});
+}
+function advDelTalentRule(idx,clearAll){
+  var body=clearAll?'clear=1':('idx='+idx);
+  post('/api/adv/talent_rule_del',body).then(function(r){return r.json()}).then(function(j){
+    advRender(j);
+    toast(clearAll?'已清空天赋规则':'已删除规则');
+  });
+}
+function advFetch(){
+  advEnsureChars();
+  gj('/api/adv/state').then(advRender).catch(function(){toast('读取高级功能状态失败')});
+}
+function advScan(){
+  gj('/api/adv/scan').then(function(j){
+    advRender(j);
+    toast(j.live?('已扫描 '+(j.cards?j.cards.length:0)+' 名干员'):'请先进入作战关卡');
+  }).catch(function(){toast('扫描失败')});
+}
+function advSelect(uid,id,sk){
+  post('/api/adv/select','uid='+uid+'&char='+encodeURIComponent(id)+'&skill='+sk).then(function(r){return r.json()}).then(advRender);
+}
+function advPickSkill(idx){
+  post('/api/adv/drag','skill='+idx).then(function(r){return r.json()}).then(function(j){
+    advRender(j);
+    toast('已选中技能 '+(idx+1));
+  });
+}
+$('sw_adv_drag').onclick=function(){
+  var on=(ADV&&ADV.dragOn)?0:1;
+  post('/api/adv/drag','on='+on).then(function(r){return r.json()}).then(function(j){
+    advRender(j);
+    toast(j.dragOn?'已开启：拖放换技能':'已关闭：拖放换技能');
+  });
+};
+function advLoadBb(selIdx){
+  var sel=(typeof selIdx==='number')?selIdx:(ADV?(ADV.descSel||0):0);
+  post('/api/adv/bb_load','sel='+sel).then(function(r){return r.json()}).then(function(j){
+    advRender(j);
+    toast(j.live?(j.bbStatus||'已读取数值'):'请先进入作战关卡');
+  });
+}
+function advAddKey(){
+  var k=$('adv_add_key').value.trim();
+  if(!k){toast('请输入键名');return}
+  post('/api/adv/bb_add','key='+encodeURIComponent(k)).then(function(r){return r.json()}).then(function(j){
+    $('adv_add_key').value='';
+    advRender(j);
+    toast(j.msg||'已尝试添加');
+  });
+}
+function advWriteBb(){
+  var sel=ADV?(ADV.descSel||0):0;
+  var pairs=[];
+  document.querySelectorAll('#adv_bb_rows .adv-bbval').forEach(function(inp){
+    var k=inp.dataset.key, v=inp.value.trim();
+    if(k && v!=='') pairs.push(k+'='+v);
+  });
+  var body='sel='+sel+
+    '&spType='+encodeURIComponent($('adv_spType').value)+
+    '&skillType='+encodeURIComponent($('adv_skType').value)+
+    '&initSp='+encodeURIComponent($('adv_initSp').value)+
+    '&spCost='+encodeURIComponent($('adv_spCost').value)+
+    '&spRegen='+encodeURIComponent($('adv_spRegen').value)+
+    '&pairs='+encodeURIComponent(pairs.join(';'));
+  post('/api/adv/bb_write',body).then(function(r){return r.json()}).then(function(j){
+    advRender(j);
+    toast(j.live?(j.bbStatus||'已写回'):'请先进入作战关卡');
+  });
+}
+$('sw_adv_talent').onclick=function(){
+  var on=(ADV&&ADV.copyTalent)?0:1;
+  post('/api/adv/talent','on='+on).then(function(r){return r.json()}).then(function(j){
+    advRender(j);
+    toast(j.copyTalent?'已开启：复制天赋':'已关闭：复制天赋');
+  });
+};
+function advReset(){
+  post('/api/adv/reset','').then(function(r){return r.json()}).then(function(j){
+    advRender(j);
+    toast('已复位高级功能设置');
+  });
+}
+
 document.querySelectorAll('.tab').forEach(function(el){
   el.onclick=function(){
+    CUR_TAB=el.dataset.t;
+    ADV_OPEN=false;
     document.querySelectorAll('.tab').forEach(function(e){e.className='tab'});
     el.className='tab on';
-    ['battle','skin','ac'].forEach(function(k){$('p_'+k).style.display=(k===el.dataset.t?'':'none')});
+    syncView();
     if(el.dataset.t==='skin') loadSkinState();
     if(el.dataset.t==='ac') loadAC();
     window.scrollTo(0,0);

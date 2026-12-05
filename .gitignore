@@ -1,0 +1,32 @@
+# 构建产物
+build/
+*.o
+*.obj
+*.a
+
+# 编译输出与二进制文件
+*.dll
+*.exe
+*.zip
+*.dmp
+
+# 运行期日志与本地配置
+*.log
+arktools.ini
+arktools_settings.ini
+url.txt
+web.port
+acthemes.tsv
+skin_*.txt
+config/mod.ini
+release_stage/
+
+# 编辑器 / 系统
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+Thumbs.db
+desktop.ini
+.DS_Store

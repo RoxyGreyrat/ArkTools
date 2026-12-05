@@ -1,0 +1,1045 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#080B10">
+<title>ARK // TOOLS · PRTS 战术终端</title>
+<style>
+:root{
+  --bg:#080B10;--s1:#0F141C;--s2:#151C27;--s3:#1C2533;
+  --line:#222D3D;--line2:#2F3E54;
+  --tx:#EDF3FA;--tx2:#9AA8BC;--dim:#6B7A90;
+  --cy:#00D8FF;--amb:#FFB800;--ok:#22C55E;--hot:#FF4D4F;
+  --safe-t:env(safe-area-inset-top,0px);--safe-b:env(safe-area-inset-bottom,0px);
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--tx);touch-action:manipulation}
+body{
+  background-color:var(--bg);
+  background-image:
+    linear-gradient(to right,rgba(0,216,255,.035) 1px,transparent 1px),
+    linear-gradient(to bottom,rgba(0,216,255,.035) 1px,transparent 1px);
+  background-size:24px 24px;
+  font:14px/1.45 "HarmonyOS Sans SC","MiSans","PingFang SC","Noto Sans SC","Source Han Sans SC","Microsoft YaHei",system-ui,sans-serif;
+  letter-spacing:.01em;
+  padding:0 13px calc(92px + var(--safe-b));
+  min-height:100vh;
+}
+.prts-num{font-family:"DIN Alternate","Bahnschrift","Roboto Condensed",ui-monospace,Consolas,monospace;font-variant-numeric:tabular-nums;letter-spacing:.04em}
+.prts-tag{font-family:"DIN Alternate","Bahnschrift",ui-monospace,Consolas,monospace;letter-spacing:.12em;text-transform:uppercase}
+.chamfer{clip-path:polygon(0 0,calc(100% - 10px) 0,100% 10px,100% 100%,10px 100%,0 calc(100% - 10px))}
+.chamfer-sm{clip-path:polygon(0 0,calc(100% - 7px) 0,100% 7px,100% 100%,0 100%)}
+
+/* 顶部 HUD */
+.top{
+  position:sticky;top:0;z-index:20;
+  margin:0 -13px 10px;
+  padding:calc(10px + var(--safe-t)) 14px 10px;
+  background:rgba(10,14,20,.9);
+  -webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);
+  border-bottom:1px solid var(--line);
+}
+.topline{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.brand-wrap{display:flex;align-items:center;gap:9px;min-width:0}
+.brand-ico{
+  width:28px;height:28px;display:flex;align-items:center;justify-content:center;flex:0 0 auto;
+  background:rgba(0,216,255,.14);border:1px solid rgba(0,216,255,.48);color:var(--cy);
+}
+.brand{font-size:14px;font-weight:800;display:flex;align-items:center;gap:2px}
+.brand em{color:var(--cy);font-style:normal}
+.brand-sub{font-size:11px;color:var(--dim);margin-top:-1px}
+.pill{
+  display:inline-flex;align-items:center;gap:6px;flex:0 0 auto;max-width:58vw;
+  padding:4px 10px;border-radius:999px;font-size:12px;font-weight:600;
+  border:1px solid var(--line);background:var(--s1);color:var(--tx2);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.pill.live{border-color:rgba(34,197,94,.42);background:rgba(34,197,94,.11);color:#86EFAC}
+.pill.idle{border-color:rgba(0,216,255,.4);background:rgba(0,216,255,.1);color:#7FE8FF}
+.pill.err{border-color:rgba(255,77,79,.45);background:rgba(255,77,79,.12);color:#FCA5A5}
+.dot{width:7px;height:7px;border-radius:50%;flex:0 0 auto;background:var(--dim)}
+.pill.live .dot{background:var(--ok);box-shadow:0 0 8px var(--ok)}
+.pill.idle .dot{background:var(--cy);box-shadow:0 0 7px var(--cy)}
+.pill.err .dot{background:var(--hot);box-shadow:0 0 7px var(--hot)}
+
+/* 节标题 */
+.sect-row{display:flex;align-items:center;justify-content:space-between;margin:14px 2px 7px}
+.sect{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--tx2);letter-spacing:.05em}
+.sect i{font-style:normal;color:var(--cy)}
+.sect-r{font-size:11.5px;color:var(--dim)}
+
+/* 卡片与通用行 */
+.card{
+  background:var(--s1);border:1px solid var(--line);border-radius:16px;
+  padding:13px 14px;margin-bottom:10px;transition:border-color .16s,opacity .16s;
+}
+.card.off{opacity:.68}
+.card.on{border-color:rgba(0,216,255,.35)}
+.card.abs{border-color:rgba(255,184,0,.45)}
+.row{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.row.mini{margin-top:10px;padding-top:9px;border-top:1px dashed var(--line)}
+.name{font-size:14.5px;font-weight:600;color:var(--tx);display:flex;align-items:center;gap:7px}
+.sub{font-size:12px;color:var(--dim)}
+.badge{
+  font-size:12px;font-weight:700;padding:3px 9px;border-radius:7px;min-width:58px;text-align:center;
+  border:1px solid var(--line);background:var(--bg);color:var(--dim);
+}
+.badge.on{background:rgba(0,216,255,.14);border-color:rgba(0,216,255,.4);color:var(--cy)}
+.badge.abs{background:rgba(255,184,0,.14);border-color:rgba(255,184,0,.45);color:var(--amb)}
+.badge-pill{
+  font-size:11.5px;font-weight:600;padding:2px 8px;border-radius:999px;
+  background:rgba(0,216,255,.14);border:1px solid rgba(0,216,255,.32);color:var(--cy);
+}
+
+/* 概览条 */
+.hud-bar{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  background:rgba(15,20,28,.95);border:1px solid var(--line);border-radius:14px;padding:10px 12px;margin-bottom:10px;
+}
+.hud-title{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--tx2)}
+.hud-bar-ind{width:4px;height:12px;border-radius:2px;background:var(--cy);flex:0 0 auto}
+
+/* 开关网格 */
+.swgrid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}
+.tile{
+  position:relative;overflow:hidden;display:flex;align-items:center;justify-content:space-between;gap:8px;
+  background:var(--s1);border:1px solid var(--line);border-radius:13px;padding:10px 11px 10px 14px;
+  cursor:pointer;user-select:none;transition:.14s;
+}
+.tile.wide{grid-column:span 2}
+.tile:active{transform:scale(.98)}
+.tile::before{content:"";position:absolute;left:0;top:8px;bottom:8px;width:4px;border-radius:0 3px 3px 0;background:#293548}
+.tile.on{background:linear-gradient(135deg,rgba(34,197,94,.16),#101820);border-color:rgba(34,197,94,.55)}
+.tile.on::before{background:var(--ok)}
+.tile-meta{min-width:0}
+.tile-t{font-size:14px;font-weight:600;color:var(--tx);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tile-s{font-size:11.5px;color:var(--dim);margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tile.on .tile-s{color:#86EFAC}
+.tile-led{width:11px;height:11px;border-radius:50%;flex:0 0 auto;background:var(--bg);border:1px solid var(--line2)}
+.tile.on .tile-led{background:var(--ok);border-color:#86EFAC;box-shadow:0 0 8px var(--ok)}
+
+/* 拨动开关 */
+.sw{
+  position:relative;width:46px;height:26px;border-radius:999px;flex:0 0 auto;cursor:pointer;
+  background:#242F40;border:1px solid #34445B;transition:.16s;
+}
+.sw.lg{width:50px;height:28px}
+.sw.on{background:var(--cy);border-color:var(--cy)}
+.sw.on.green{background:var(--ok);border-color:var(--ok)}
+.sw.on.amb{background:var(--amb);border-color:var(--amb)}
+.sw i{
+  position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;
+  background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.45);transition:.16s;
+}
+.sw.lg i{width:20px;height:20px}
+.sw.on i{left:23px}
+.sw.lg.on i{left:25px}
+
+/* 分段切换（倍率增幅 | 数值锁定） */
+.seg{display:grid;grid-template-columns:1fr 1fr;gap:4px;background:var(--bg);border:1px solid var(--line);border-radius:11px;padding:3px;margin-top:10px}
+.seg button{border:0;border-radius:8px;padding:5px 6px;font-size:12px;font-weight:600;background:transparent;color:var(--dim);cursor:pointer;font-family:inherit}
+.seg button.on{background:var(--s3);color:var(--cy)}
+.seg button.on-amb{background:rgba(255,184,0,.18);color:var(--amb)}
+
+/* 预设按钮 */
+.presets{display:grid;gap:6px;margin-top:9px}
+.presets.c4{grid-template-columns:repeat(4,1fr)}
+.presets.c5{grid-template-columns:repeat(5,1fr)}
+.presets.c7{grid-template-columns:repeat(7,1fr)}
+.pre{
+  border:1px solid var(--line);background:var(--s2);color:var(--tx2);border-radius:9px;
+  padding:5px 2px;font-size:12px;font-weight:600;text-align:center;cursor:pointer;
+}
+.pre:active{transform:scale(.96)}
+.pre.on{background:rgba(0,216,255,.16);border-color:rgba(0,216,255,.55);color:var(--cy)}
+
+/* 滑块 */
+input[type=range]{
+  --pct:0%;width:100%;margin:10px 0 2px;height:26px;background:transparent;
+  -webkit-appearance:none;appearance:none;cursor:pointer;
+}
+input[type=range]::-webkit-slider-runnable-track{
+  height:5px;border-radius:999px;
+  background:linear-gradient(90deg,var(--cy) 0%,var(--cy) var(--pct),#253143 var(--pct),#253143 100%);
+}
+input[type=range]::-webkit-slider-thumb{
+  -webkit-appearance:none;width:20px;height:20px;border-radius:6px;
+  background:#F4FAFF;border:2.5px solid var(--cy);margin-top:-7.5px;box-shadow:0 2px 8px rgba(0,0,0,.6);
+}
+input[type=range]:disabled{opacity:.38;cursor:not-allowed}
+
+/* 输入框 */
+input[type=number],input[type=text]{
+  background:var(--bg);border:1px solid var(--line2);border-radius:10px;
+  color:var(--tx);font-family:inherit;font-size:14px;
+}
+input[type=number]{width:86px;padding:6px 8px;text-align:center}
+input[type=number].amb-inp{width:112px;border-color:rgba(255,184,0,.5);color:var(--amb);font-weight:700}
+input[type=number]:disabled{opacity:.45}
+input[type=text]{width:100%;padding:10px 36px 10px 36px;font-size:14.5px}
+input[type=number]:focus,input[type=text]:focus{outline:0;border-color:var(--cy)}
+
+/* 按钮 */
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;border:0;border-radius:12px;
+  padding:11px 12px;font-size:13.5px;font-weight:700;color:#fff;font-family:inherit;cursor:pointer;transition:.12s;
+}
+.btn:active{transform:scale(.98);opacity:.92}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.b-kill{background:linear-gradient(180deg,#FF5B5D,#C83539);box-shadow:0 6px 18px rgba(255,77,79,.22)}
+.b-win{background:linear-gradient(180deg,#28C7FF,#0B83C6);box-shadow:0 6px 18px rgba(0,216,255,.2)}
+.b-ok{background:linear-gradient(180deg,#22C55E,#159347);box-shadow:0 5px 14px rgba(34,197,94,.18)}
+.b-danger-soft{background:var(--s3);border:1px solid rgba(255,77,79,.42);color:#FF8A8B}
+.b-sec{background:var(--s3);border:1px solid var(--line2);color:var(--tx2)}
+.b-sm{padding:6px 10px;font-size:12px;border-radius:9px;font-weight:600}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-bottom:10px}
+
+/* 搜索与列表 */
+.searchwrap{position:relative;margin-top:8px}
+.search-ico{position:absolute;left:11px;top:50%;transform:translateY(-50%);color:var(--dim);pointer-events:none;display:flex}
+.search-clr{
+  position:absolute;right:8px;top:50%;transform:translateY(-50%);
+  width:24px;height:24px;border-radius:50%;border:0;padding:0;background:var(--s3);color:var(--tx2);
+  display:none;align-items:center;justify-content:center;font-size:14px;cursor:pointer;
+}
+.search-clr.show{display:flex}
+
+.oplist{display:flex;flex-direction:column;gap:7px;margin-top:10px;max-height:36vh;overflow:auto}
+.opcard{
+  width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;text-align:left;
+  padding:10px 11px;border-radius:12px;border:1px solid var(--line);background:var(--s2);
+  color:var(--tx);font-family:inherit;cursor:pointer;
+}
+.opcard.has{border-color:rgba(0,216,255,.42);background:rgba(0,216,255,.07)}
+.opname{font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.opid{font-size:11.5px;color:var(--dim);font-family:ui-monospace,Consolas,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.optag{
+  font-size:11.5px;padding:2px 8px;border-radius:7px;border:1px solid var(--line);background:var(--bg);color:var(--dim);
+  white-space:nowrap;max-width:34vw;overflow:hidden;text-overflow:ellipsis;
+}
+.optag.on{border-color:rgba(0,216,255,.45);background:rgba(0,216,255,.14);color:var(--cy);font-weight:600}
+
+/* 主题列表 */
+.themelist{display:flex;flex-direction:column;gap:7px;margin-top:10px}
+.themeitem{
+  width:100%;display:flex;align-items:center;justify-content:space-between;gap:10px;text-align:left;
+  padding:10px 12px;border-radius:12px;border:1px solid var(--line);background:var(--s2);
+  color:var(--tx);font-family:inherit;cursor:pointer;
+}
+.themeitem.on{border-color:rgba(0,216,255,.55);background:rgba(0,216,255,.1)}
+.theme-bar{width:4px;height:26px;border-radius:999px;flex:0 0 auto}
+
+/* 底部抽屉（时装选择） */
+.sheet-wrap{position:fixed;inset:0;z-index:45;display:none}
+.sheet-wrap.show{display:block}
+.sheet-mask{position:absolute;inset:0;background:rgba(0,0,0,.68);-webkit-backdrop-filter:blur(2px);backdrop-filter:blur(2px)}
+.sheet{
+  position:absolute;left:0;right:0;bottom:0;max-height:76vh;display:flex;flex-direction:column;
+  background:#111824;border-top:1px solid var(--line2);border-radius:22px 22px 0 0;
+  padding-bottom:var(--safe-b);box-shadow:0 -12px 32px rgba(0,0,0,.6);
+}
+.sheet-hd{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:14px 15px;border-bottom:1px solid var(--line)}
+.sheet-bd{overflow:auto;padding:12px 15px 18px;display:flex;flex-direction:column;gap:8px}
+.skinrow{
+  width:100%;display:flex;align-items:center;justify-content:space-between;gap:10px;text-align:left;
+  padding:11px 12px;border-radius:12px;border:1px solid var(--line);background:var(--s2);
+  color:var(--tx);font-family:inherit;cursor:pointer;
+}
+.skinrow.on{border-color:rgba(0,216,255,.55);background:rgba(0,216,255,.12);color:var(--cy)}
+.skin-chk{
+  width:20px;height:20px;border-radius:50%;border:1px solid var(--line2);flex:0 0 auto;
+  display:flex;align-items:center;justify-content:center;
+}
+.skinrow.on .skin-chk{background:var(--cy);border-color:var(--cy);color:#081018}
+
+/* 底部悬浮导航栏 */
+.dock{
+  position:fixed;left:0;right:0;bottom:0;z-index:30;pointer-events:none;
+  padding:8px 13px calc(10px + var(--safe-b));
+  background:linear-gradient(180deg,rgba(8,11,16,0) 0%,rgba(8,11,16,.94) 30%,var(--bg) 100%);
+}
+.tabs{
+  pointer-events:auto;display:grid;grid-template-columns:repeat(3,1fr);gap:6px;padding:5px;
+  border-radius:16px;border:1px solid var(--line2);background:rgba(16,22,32,.95);
+  -webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);
+  box-shadow:0 10px 28px rgba(0,0,0,.55);
+}
+.tab{
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;
+  padding:7px 4px;border-radius:11px;border:1px solid transparent;color:var(--dim);
+  font-size:12px;font-weight:600;cursor:pointer;transition:.14s;
+}
+.tab svg{width:19px;height:19px}
+.tab.on{background:rgba(0,216,255,.15);border-color:rgba(0,216,255,.35);color:var(--cy)}
+
+/* Toast */
+.toast{
+  position:fixed;left:50%;bottom:calc(82px + var(--safe-b));z-index:60;pointer-events:none;
+  transform:translate(-50%,12px);opacity:0;transition:.18s;
+  padding:8px 15px;border-radius:999px;background:rgba(22,32,47,.96);
+  border:1px solid rgba(0,216,255,.45);color:var(--tx);font-size:12.5px;font-weight:600;
+  box-shadow:0 8px 24px rgba(0,0,0,.5);white-space:nowrap;
+}
+.toast.show{transform:translate(-50%,0);opacity:1}
+
+::-webkit-scrollbar{width:5px;height:5px}
+::-webkit-scrollbar-thumb{background:#2B384C;border-radius:99px}
+</style>
+</head>
+<body>
+
+<div class="top">
+  <div class="topline">
+    <div class="brand-wrap">
+      <div class="brand-ico chamfer-sm">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 22 8.5 22 15.5 12 22 2 15.5 2 8.5 12 2"/><path d="M12 22V12M22 8.5L12 12M2 8.5L12 12"/></svg>
+      </div>
+      <div>
+        <div class="brand prts-num">ARK<em>//</em>TOOLS</div>
+        <div class="brand-sub prts-tag">PRTS 战术终端</div>
+      </div>
+    </div>
+    <div class="pill" id="st"><span class="dot"></span><span>终端连接中…</span></div>
+  </div>
+</div>
+
+<!-- 页 1：作战 -->
+<div id="p_battle">
+  <div class="hud-bar">
+    <div style="min-width:0">
+      <div class="hud-title">
+        <span class="hud-bar-ind"></span>
+        <span>已激活模块 <strong class="prts-num" id="act_cnt" style="color:var(--cy)">0</strong> 项 · 仅作战内生效</span>
+      </div>
+      <div class="sub" id="bt_hint" style="margin-top:2px">同步终端状态中…</div>
+    </div>
+    <button class="btn b-sec b-sm" type="button" onclick="resetAllBattle()">全部复位</button>
+  </div>
+
+  <div class="sect-row">
+    <div class="sect"><i>//</i><span>基础战术协议</span></div>
+    <span class="sect-r prts-tag">PROTOCOLS</span>
+  </div>
+  <div class="swgrid">
+    <div class="tile" id="tile_inv"><div class="tile-meta"><div class="tile-t">干员无敌</div><div class="tile-s">生命值锁定不受损</div></div><span class="tile-led"></span></div>
+    <div class="tile" id="tile_sp"><div class="tile-meta"><div class="tile-t">无限技力</div><div class="tile-s">技力充能即时就绪</div></div><span class="tile-led"></span></div>
+    <div class="tile" id="tile_cards"><div class="tile-meta"><div class="tile-t">无限卡牌</div><div class="tile-s">部署不消耗待部署位</div></div><span class="tile-led"></span></div>
+    <div class="tile" id="tile_cost"><div class="tile-meta"><div class="tile-t">无限费用</div><div class="tile-s">部署费用自动补满</div></div><span class="tile-led"></span></div>
+    <div class="tile wide" id="tile_redeploy"><div class="tile-meta"><div class="tile-t">无再部署时间</div><div class="tile-s">撤退或重伤后即刻重返战场</div></div><span class="tile-led"></span></div>
+  </div>
+
+  <div class="grid2">
+    <button class="btn b-kill chamfer" type="button" onclick="act('kill')">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+      <span>杀戮光环</span>
+    </button>
+    <button class="btn b-win chamfer" type="button" onclick="act('win')">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6M18 9h1.5a2.5 2.5 0 0 0 0-5H18M4 22h16M18 2H6v7a6 6 0 0 0 12 0V2Z"/></svg>
+      <span>立即胜利</span>
+    </button>
+  </div>
+
+  <div class="card" id="c_speed">
+    <div class="row">
+      <div>
+        <div class="name"><span>作战倍速</span><span class="prts-tag sub">TIME SCALE</span></div>
+        <div class="sub">作战节奏倍率 (0.1 ~ 10×)</div>
+      </div>
+      <div class="row" style="gap:8px">
+        <span class="badge prts-num" id="v_speed">默认</span>
+        <div class="sw" id="sw_speed"><i></i></div>
+      </div>
+    </div>
+    <div class="presets c5">
+      <button class="pre prts-num" id="ps_spd_1" type="button" onclick="setSpeed(1)">1×</button>
+      <button class="pre prts-num" id="ps_spd_2" type="button" onclick="setSpeed(2)">2×</button>
+      <button class="pre prts-num" id="ps_spd_3" type="button" onclick="setSpeed(3)">3×</button>
+      <button class="pre prts-num" id="ps_spd_5" type="button" onclick="setSpeed(5)">5×</button>
+      <button class="pre prts-num" id="ps_spd_10" type="button" onclick="setSpeed(10)">10×</button>
+    </div>
+    <input type="range" id="r_speed" min="0.1" max="10" step="0.1" value="1">
+    <div class="row mini">
+      <span class="sub">自定义倍速</span>
+      <input type="number" class="prts-num" id="n_speed" min="0.1" max="10" step="0.1" value="1" inputmode="decimal">
+    </div>
+  </div>
+
+  <div class="sect-row">
+    <div class="sect"><i>//</i><span>我方干员参数</span></div>
+    <span class="sect-r prts-tag">OPERATOR PARAMS</span>
+  </div>
+
+  <!-- 攻击力 -->
+  <div class="card" id="c_atk">
+    <div class="row">
+      <div class="name"><span>攻击力</span><span class="prts-tag sub">ATK</span></div>
+      <div class="row" style="gap:8px">
+        <span class="badge prts-num" id="v_atk">默认</span>
+        <div class="sw" id="sw_atk"><i></i></div>
+      </div>
+    </div>
+    <div class="seg">
+      <button type="button" id="m_atk_mul" onclick="setStatMode('atk',0)">倍率增幅</button>
+      <button type="button" id="m_atk_abs" onclick="setStatMode('atk',1)">数值锁定</button>
+    </div>
+    <div id="p_atk_mul">
+      <div class="presets c4">
+        <button class="pre prts-num" id="pa_atk_1" type="button" onclick="setMul('atk',1)">1×</button>
+        <button class="pre prts-num" id="pa_atk_2" type="button" onclick="setMul('atk',2)">2×</button>
+        <button class="pre prts-num" id="pa_atk_5" type="button" onclick="setMul('atk',5)">5×</button>
+        <button class="pre prts-num" id="pa_atk_10" type="button" onclick="setMul('atk',10)">10×</button>
+      </div>
+      <input type="range" id="r_atk" min="0.1" max="10" step="0.1" value="1">
+    </div>
+    <div id="p_atk_abs" class="row mini" style="display:none;border-top:0;padding-top:4px">
+      <span class="sub">锁定绝对值 (0 ~ 999999)</span>
+      <input type="number" class="prts-num amb-inp" id="n_atk" min="0" max="999999" step="1" placeholder="5000" inputmode="numeric">
+    </div>
+  </div>
+
+  <!-- 防御力 -->
+  <div class="card" id="c_def">
+    <div class="row">
+      <div class="name"><span>防御力</span><span class="prts-tag sub">DEF</span></div>
+      <div class="row" style="gap:8px">
+        <span class="badge prts-num" id="v_def">默认</span>
+        <div class="sw" id="sw_def"><i></i></div>
+      </div>
+    </div>
+    <div class="seg">
+      <button type="button" id="m_def_mul" onclick="setStatMode('def',0)">倍率增幅</button>
+      <button type="button" id="m_def_abs" onclick="setStatMode('def',1)">数值锁定</button>
+    </div>
+    <div id="p_def_mul">
+      <div class="presets c4">
+        <button class="pre prts-num" id="pa_def_1" type="button" onclick="setMul('def',1)">1×</button>
+        <button class="pre prts-num" id="pa_def_2" type="button" onclick="setMul('def',2)">2×</button>
+        <button class="pre prts-num" id="pa_def_5" type="button" onclick="setMul('def',5)">5×</button>
+        <button class="pre prts-num" id="pa_def_10" type="button" onclick="setMul('def',10)">10×</button>
+      </div>
+      <input type="range" id="r_def" min="0.1" max="10" step="0.1" value="1">
+    </div>
+    <div id="p_def_abs" class="row mini" style="display:none;border-top:0;padding-top:4px">
+      <span class="sub">锁定绝对值 (0 ~ 999999)</span>
+      <input type="number" class="prts-num amb-inp" id="n_def" min="0" max="999999" step="1" placeholder="5000" inputmode="numeric">
+    </div>
+  </div>
+
+  <!-- 攻击速度 -->
+  <div class="card" id="c_aspd">
+    <div class="row">
+      <div class="name"><span>攻击速度</span><span class="prts-tag sub">ASPD</span></div>
+      <div class="row" style="gap:8px">
+        <span class="badge prts-num" id="v_aspd">默认</span>
+        <div class="sw" id="sw_aspd"><i></i></div>
+      </div>
+    </div>
+    <div class="seg">
+      <button type="button" id="m_aspd_mul" onclick="setStatMode('aspd',0)">倍率增幅</button>
+      <button type="button" id="m_aspd_abs" onclick="setStatMode('aspd',1)">数值锁定</button>
+    </div>
+    <div id="p_aspd_mul">
+      <div class="presets c4">
+        <button class="pre prts-num" id="pa_aspd_1" type="button" onclick="setMul('aspd',1)">1×</button>
+        <button class="pre prts-num" id="pa_aspd_2" type="button" onclick="setMul('aspd',2)">2×</button>
+        <button class="pre prts-num" id="pa_aspd_5" type="button" onclick="setMul('aspd',5)">5×</button>
+        <button class="pre prts-num" id="pa_aspd_20" type="button" onclick="setMul('aspd',20)">20×</button>
+      </div>
+      <input type="range" id="r_aspd" min="0.1" max="20" step="0.1" value="1">
+    </div>
+    <div id="p_aspd_abs" class="row mini" style="display:none;border-top:0;padding-top:4px">
+      <span class="sub">锁定绝对值 (0 ~ 9999)</span>
+      <input type="number" class="prts-num amb-inp" id="n_aspd" min="0" max="9999" step="1" placeholder="300" inputmode="numeric">
+    </div>
+  </div>
+
+  <!-- 法术抗性 -->
+  <div class="card" id="c_res">
+    <div class="row">
+      <div class="name"><span>法术抗性</span><span class="prts-tag sub">RES</span></div>
+      <div class="row" style="gap:8px">
+        <span class="badge prts-num" id="v_res">默认</span>
+        <div class="sw" id="sw_res"><i></i></div>
+      </div>
+    </div>
+    <div class="presets c4">
+      <button class="pre prts-num" id="pr_res_50" type="button" onclick="setRes(50)">50</button>
+      <button class="pre prts-num" id="pr_res_80" type="button" onclick="setRes(80)">80</button>
+      <button class="pre prts-num" id="pr_res_95" type="button" onclick="setRes(95)">95</button>
+      <button class="pre prts-num" id="pr_res_100" type="button" onclick="setRes(100)">100</button>
+    </div>
+    <input type="range" id="r_res" min="0" max="100" step="1" value="30">
+    <div class="row mini">
+      <span class="sub">自定义抗性 (0 ~ 100)</span>
+      <input type="number" class="prts-num" id="n_res" min="0" max="100" step="1" value="30" inputmode="numeric">
+    </div>
+  </div>
+</div>
+
+<!-- 页 2：时装 -->
+<div id="p_skin" style="display:none">
+  <div class="card">
+    <div class="row">
+      <div style="min-width:0">
+        <div class="row" style="justify-content:flex-start;gap:8px">
+          <span class="name">干员时装覆写</span>
+          <span class="badge-pill prts-num" id="sk_rules">生效 0 项</span>
+        </div>
+        <div class="sub" id="sk_msg" style="margin-top:4px;min-height:16px">时装覆写已就绪，局外与作战同步生效</div>
+      </div>
+      <div class="sw lg green" id="sw_sk"><i></i></div>
+    </div>
+    <div class="grid2" style="margin-top:12px;margin-bottom:0">
+      <button class="btn b-ok" type="button" onclick="skinLatest()">全员最新时装</button>
+      <button class="btn b-danger-soft" type="button" onclick="skinClear()">重置全部时装</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <div class="sect"><i>//</i><span>干员档案检索</span></div>
+      <span class="sub prts-num" id="char_cnt"></span>
+    </div>
+    <div class="searchwrap">
+      <span class="search-ico">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+      </span>
+      <input type="text" id="charq" placeholder="输入干员代号" autocomplete="off">
+      <button class="search-clr" id="char_clr" type="button" aria-label="清空">×</button>
+    </div>
+    <div id="charbox"><div class="sub" style="text-align:center;padding:16px 0">键入干员代号以检索档案</div></div>
+  </div>
+</div>
+
+<!-- 页 3：卫戍 -->
+<div id="p_ac" style="display:none">
+  <div class="card">
+    <div class="row">
+      <div>
+        <div class="name"><span>卫戍协议 · 主题覆写</span><span class="prts-tag sub">THEME</span></div>
+        <div class="sub">本地视图替换，无需解锁即可启用</div>
+      </div>
+      <div class="sw lg green" id="sw_theme"><i></i></div>
+    </div>
+    <div class="row mini">
+      <span class="sub" style="color:var(--tx2);font-weight:600">可选棋盘主题</span>
+      <button class="btn b-sec b-sm" type="button" onclick="acFetch(0)">刷新清单</button>
+    </div>
+    <div id="acbox" style="margin-top:8px"></div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <div>
+        <div class="name"><span>盟约叠层增幅</span><span class="prts-tag sub">BOND</span></div>
+        <div class="sub">单次叠层获取放大倍率</div>
+      </div>
+      <span class="badge on prts-num" id="bondBoostVal" style="font-size:15px">1×</span>
+    </div>
+    <input type="range" id="bondBoostSlider" min="1" max="10" step="1" value="1" oninput="bbSlide(this.value)">
+    <div class="presets c7">
+      <button class="pre prts-num" id="pb_1" type="button" onclick="bbPick(1)">1×</button>
+      <button class="pre prts-num" id="pb_2" type="button" onclick="bbPick(2)">2×</button>
+      <button class="pre prts-num" id="pb_3" type="button" onclick="bbPick(3)">3×</button>
+      <button class="pre prts-num" id="pb_5" type="button" onclick="bbPick(5)">5×</button>
+      <button class="pre prts-num" id="pb_10" type="button" onclick="bbPick(10)">10×</button>
+      <button class="pre prts-num" id="pb_20" type="button" onclick="bbPick(20)">20×</button>
+      <button class="pre prts-num" id="pb_50" type="button" onclick="bbPick(50)">50×</button>
+    </div>
+    <div class="row mini">
+      <span class="sub">手动设定 (1~100)</span>
+      <div class="row" style="gap:6px">
+        <input type="number" class="prts-num" id="bondBoostNum" min="1" max="100" step="1" value="1" inputmode="numeric">
+        <button class="btn b-ok b-sm" style="padding:8px 15px" type="button" onclick="bbManual()">应用</button>
+      </div>
+    </div>
+    <div id="bondMsg" class="sub" style="margin-top:8px;min-height:16px"></div>
+  </div>
+</div>
+
+<!-- 底部抽屉（干员时装选择） -->
+<div class="sheet-wrap" id="skinSheetWrap">
+  <div class="sheet-mask" onclick="closeSkinSheet()"></div>
+  <div class="sheet">
+    <div class="sheet-hd">
+      <div style="min-width:0">
+        <div class="name" id="sheetTitle" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">干员</div>
+        <div class="opid" id="sheetSub"></div>
+      </div>
+      <div class="row" style="gap:7px;flex:0 0 auto">
+        <button class="btn b-danger-soft b-sm" id="clr_one" type="button">恢复默认</button>
+        <button class="btn b-sec b-sm" type="button" onclick="closeSkinSheet()" style="width:30px;height:30px;padding:0;border-radius:50%">×</button>
+      </div>
+    </div>
+    <div class="sheet-bd" id="skinbox"></div>
+  </div>
+</div>
+
+<!-- 底部导航 -->
+<div class="dock">
+  <div class="tabs">
+    <div class="tab on" data-t="battle">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 17.5 3 6V3h3l11.5 11.5M13 19l6-6M16 16l4 4M19 21l2-2"/></svg>
+      <span>作战</span>
+    </div>
+    <div class="tab" data-t="skin">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.38 3.46 16 2a4 4 0 0 1-8 0L3.62 3.46a2 2 0 0 0-1.34 2.23l.58 3.47a1 1 0 0 0 .99.84H6v10c0 1.1.9 2 2 2h8a2 2 0 0 0 2-2V10h2.15a1 1 0 0 0 .99-.84l.58-3.47a2 2 0 0 0-1.34-2.23Z"/></svg>
+      <span>时装</span>
+    </div>
+    <div class="tab" data-t="ac">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></svg>
+      <span>卫戍</span>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+var S={inv:0,sp:0,cards:0,cost:0,redeploy:0,atkOn:0,atk:1,defOn:0,def:1,resOn:0,res:30,speedOn:0,speed:1,aspdOn:0,aspd:1,atkAbs:-1,defAbs:-1,aspdAbs:-1},
+    skinOn=0, DRAG={}, STAT_PRESETS={atk:[1,2,5,10],def:[1,2,5,10],aspd:[1,2,5,20]};
+function $(i){return document.getElementById(i)}
+function q(k,v){return '/api/b/set?k='+k+'&v='+v}
+function gj(u){return fetch(u).then(function(r){return r.json().catch(function(){return{}})})}
+function post(u,b){return fetch(u,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:b})}
+
+var _toastTm=null;
+function toast(m){
+  var t=$('toast'); t.textContent=m; t.className='toast show';
+  if(_toastTm) clearTimeout(_toastTm);
+  _toastTm=setTimeout(function(){t.className='toast'},1750);
+}
+function setSt(cls,txt){
+  var el=$('st'); el.className='pill '+cls;
+  el.innerHTML='<span class="dot"></span><span></span>';
+  el.lastChild.textContent=txt;
+}
+function fillBar(el){
+  if(!el) return;
+  var mn=parseFloat(el.min)||0, mx=parseFloat(el.max)||100, v=parseFloat(el.value);
+  var p=(mx>mn)?Math.max(0,Math.min(100,((v-mn)/(mx-mn))*100)):0;
+  el.style.setProperty('--pct',p.toFixed(1)+'%');
+}
+function isBusy(id){
+  var el=$(id);
+  return !!DRAG[id]||(document.activeElement===el);
+}
+function act(a){
+  fetch('/api/b/'+a).then(function(){
+    toast(a==='kill'?'已下发：杀戮光环':'已下发：立即胜利');
+  }).catch(function(){toast('指令发送失败：终端离线')});
+}
+
+function paint(){
+  var actCnt=0;
+  ['inv','sp','cards','cost','redeploy'].forEach(function(k){
+    var on=!!S[k]; if(on) ++actCnt;
+    $('tile_'+k).className='tile'+(k==='redeploy'?' wide':'')+(on?' on':'');
+  });
+  ['speedOn','atkOn','defOn','aspdOn','resOn'].forEach(function(k){if(S[k]) ++actCnt});
+  $('act_cnt').textContent=actCnt;
+
+  /* 倍速 */
+  var spOn=!!S.speedOn;
+  $('sw_speed').className='sw'+(spOn?' on':'');
+  $('c_speed').className='card'+(spOn?' on':' off');
+  $('v_speed').textContent=spOn?(S.speed.toFixed(2)+'×'):'默认';
+  $('v_speed').className='badge prts-num'+(spOn?' on':'');
+  $('r_speed').disabled=!spOn; $('n_speed').disabled=!spOn;
+  if(!isBusy('r_speed')) $('r_speed').value=Math.min(10,Math.max(0.1,S.speed));
+  if(!isBusy('n_speed')) $('n_speed').value=S.speed;
+  fillBar($('r_speed'));
+  [1,2,3,5,10].forEach(function(v){
+    $('ps_spd_'+v).className='pre prts-num'+(spOn&&Math.abs(S.speed-v)<0.01?' on':'');
+  });
+
+  /* ATK / DEF / ASPD */
+  ['atk','def','aspd'].forEach(function(k){
+    var on=!!S[k+'On'], abs=S[k+'Abs'], isAbs=(abs>=0);
+    $('sw_'+k).className='sw'+(on?(' on'+(isAbs?' amb':'')):'');
+    $('c_'+k).className='card'+(on?(isAbs?' abs':' on'):' off');
+    var vb=$('v_'+k);
+    if(!on){vb.textContent='默认';vb.className='badge prts-num'}
+    else if(isAbs){vb.textContent='锁定 '+abs;vb.className='badge abs prts-num'}
+    else{vb.textContent=S[k].toFixed(2)+'×';vb.className='badge on prts-num'}
+
+    $('m_'+k+'_mul').className=!isAbs?'on':'';
+    $('m_'+k+'_abs').className=isAbs?'on-amb':'';
+    $('p_'+k+'_mul').style.display=isAbs?'none':'';
+    $('p_'+k+'_abs').style.display=isAbs?'':'none';
+    $('r_'+k).disabled=!on; $('n_'+k).disabled=!on;
+    if(!isBusy('r_'+k)) $('r_'+k).value=S[k];
+    if(!isBusy('n_'+k)) $('n_'+k).value=(abs>=0?abs:'');
+    fillBar($('r_'+k));
+    STAT_PRESETS[k].forEach(function(pv){
+      $('pa_'+k+'_'+pv).className='pre prts-num'+(on&&!isAbs&&Math.abs(S[k]-pv)<0.01?' on':'');
+    });
+  });
+
+  /* RES */
+  var rOn=!!S.resOn;
+  $('sw_res').className='sw'+(rOn?' on':'');
+  $('c_res').className='card'+(rOn?' on':' off');
+  $('v_res').textContent=rOn?S.res.toFixed(0):'默认';
+  $('v_res').className='badge prts-num'+(rOn?' on':'');
+  $('r_res').disabled=!rOn; $('n_res').disabled=!rOn;
+  if(!isBusy('r_res')) $('r_res').value=S.res<0?0:S.res;
+  if(!isBusy('n_res')) $('n_res').value=S.res;
+  fillBar($('r_res'));
+  [50,80,95,100].forEach(function(rv){
+    $('pr_res_'+rv).className='pre prts-num'+(rOn&&Math.round(S.res)===rv?' on':'');
+  });
+}
+
+function loadB(){
+  gj('/api/b/state').then(function(j){
+    if(typeof j.inv==='undefined') throw 0;
+    S.inv=!!j.inv;S.sp=!!j.sp;S.cards=!!j.cards;S.cost=!!j.cost;S.redeploy=!!j.redeploy;
+    S.atkOn=!!j.atkOn;S.defOn=!!j.defOn;S.speedOn=!!j.speedOn;S.resOn=!!j.resOn;S.aspdOn=!!j.aspdOn;
+    S.atk=j.atk;S.def=j.def;S.res=j.res;S.speed=j.speed;S.aspd=j.aspd;
+    S.atkAbs=(typeof j.atkAbs==='number')?j.atkAbs:-1;
+    S.defAbs=(typeof j.defAbs==='number')?j.defAbs:-1;
+    S.aspdAbs=(typeof j.aspdAbs==='number')?j.aspdAbs:-1;
+    paint();
+    if(j.st&&j.st.bc){
+      setSt('live','作战中 · 我方 '+(j.st.ch||0)+' / 敌方 '+(j.st.en||0));
+      $('bt_hint').textContent='作战链路已接入，参数变更即时生效';
+    } else {
+      setSt('idle','终端在线 · 待命');
+      $('bt_hint').textContent='当前处于非作战态，预置项将于入场后生效';
+    }
+  }).catch(function(){
+    setSt('err','连接断开');
+    $('bt_hint').textContent='未检测到 PRTS 后端响应';
+  });
+}
+
+['inv','sp','cards','cost','redeploy'].forEach(function(k){
+  $('tile_'+k).onclick=function(){
+    var nv=S[k]?0:1; S[k]=!!nv; paint();
+    fetch(q(k,nv)).then(loadB);
+  };
+});
+[['sw_atk','atkOn'],['sw_def','defOn'],['sw_speed','speedOn'],['sw_res','resOn'],['sw_aspd','aspdOn']].forEach(function(p){
+  $(p[0]).onclick=function(){
+    var nv=S[p[1]]?0:1; S[p[1]]=!!nv; paint();
+    fetch(q(p[1],nv)).then(loadB);
+  };
+});
+function resetAllBattle(){
+  var keys=['inv','sp','cards','cost','redeploy','speedOn','atkOn','defOn','aspdOn','resOn'], reqs=[];
+  keys.forEach(function(k){
+    if(S[k]){ S[k]=false; reqs.push(fetch(q(k,0))); }
+  });
+  paint();
+  Promise.all(reqs).then(function(){loadB();toast('已复位全部战术模块')});
+}
+
+var LIVE_AT={}, LIVE_TM={};
+function liveSend(k,v){
+  var now=Date.now(), gap=120-(now-(LIVE_AT[k]||0));
+  if(LIVE_TM[k]){clearTimeout(LIVE_TM[k]);LIVE_TM[k]=null}
+  if(gap<=0){LIVE_AT[k]=now;fetch(q(k,v));return}
+  LIVE_TM[k]=setTimeout(function(){LIVE_TM[k]=null;LIVE_AT[k]=Date.now();fetch(q(k,v))},gap);
+}
+['r_atk','r_def','r_aspd','r_speed','r_res','bondBoostSlider'].forEach(function(id){
+  var el=$(id); if(!el) return;
+  el.addEventListener('pointerdown',function(){DRAG[id]=1});
+  el.addEventListener('touchstart',function(){DRAG[id]=1},{passive:true});
+  el.addEventListener('pointerup',function(){DRAG[id]=0});
+  el.addEventListener('touchend',function(){DRAG[id]=0});
+  el.addEventListener('pointercancel',function(){DRAG[id]=0});
+  el.addEventListener('change',function(){DRAG[id]=0});
+});
+
+[['atk','r_atk','n_atk'],['def','r_def','n_def'],['aspd','r_aspd','n_aspd']].forEach(function(t){
+  var k=t[0];
+  $(t[1]).oninput=function(){
+    fillBar(this);
+    if(!S[k+'On']) return;
+    S[k]=parseFloat(this.value);
+    if(S[k+'Abs']<0) $('v_'+k).textContent=S[k].toFixed(2)+'×';
+    liveSend(k,this.value);
+  };
+  $(t[2]).onchange=function(){
+    if(!S[k+'On']) return;
+    var raw=this.value.trim();
+    if(raw===''){S[k+'Abs']=-1;paint();liveSend(k+'Abs',-1);return}
+    var abs=parseFloat(raw);
+    if(!isFinite(abs)||abs<0) return;
+    S[k+'Abs']=abs; paint(); liveSend(k+'Abs',abs);
+  };
+});
+
+function setStatMode(k,isAbs){
+  if(!isAbs){
+    S[k+'Abs']=-1; paint(); liveSend(k+'Abs',-1);
+  } else {
+    if(!S[k+'On']){S[k+'On']=true;fetch(q(k+'On',1))}
+    if(S[k+'Abs']<0){
+      var defv=(k==='aspd')?300:5000;
+      S[k+'Abs']=defv; liveSend(k+'Abs',defv);
+    }
+    paint();
+  }
+}
+function setMul(k,v){
+  if(!S[k+'On']){S[k+'On']=true;fetch(q(k+'On',1))}
+  S[k]=v; S[k+'Abs']=-1; paint();
+  liveSend(k+'Abs',-1); liveSend(k,v);
+}
+function setSpeed(v){
+  if(!S.speedOn){S.speedOn=true;fetch(q('speedOn',1))}
+  S.speed=v; paint(); liveSend('speed',v);
+}
+function setRes(v){
+  if(!S.resOn){S.resOn=true;fetch(q('resOn',1))}
+  S.res=v; paint(); liveSend('res',v);
+}
+
+$('r_speed').oninput=function(){
+  fillBar(this);
+  if(!S.speedOn) return;
+  S.speed=parseFloat(this.value);
+  $('v_speed').textContent=S.speed.toFixed(2)+'×';
+  $('n_speed').value=this.value;
+  liveSend('speed',this.value);
+};
+$('n_speed').onchange=function(){
+  if(!S.speedOn) return;
+  var v=parseFloat(this.value); if(!isFinite(v)) return;
+  if(v<0.1) v=0.1; if(v>10) v=10;
+  S.speed=v; paint(); liveSend('speed',v);
+};
+$('r_res').oninput=function(){
+  fillBar(this);
+  if(!S.resOn) return;
+  S.res=parseFloat(this.value);
+  $('v_res').textContent=S.res.toFixed(0);
+  $('n_res').value=this.value;
+  liveSend('res',this.value);
+};
+$('n_res').onchange=function(){
+  if(!S.resOn) return;
+  var v=parseFloat(this.value); if(!isFinite(v)) return;
+  if(v<0) v=0; if(v>100) v=100;
+  S.res=v; paint(); liveSend('res',v);
+};
+
+/* 时装 */
+function loadSkinState(){
+  gj('/api/status').then(function(j){
+    skinOn=j.skinOn?1:0;
+    $('sw_sk').className='sw lg green'+(skinOn?' on':'');
+    $('sk_rules').textContent='生效 '+(j.rules||0)+' 项';
+    $('sk_msg').textContent=j.skinMsg||'时装覆写已就绪，局外与作战同步生效';
+  });
+}
+$('sw_sk').onclick=function(){
+  var v=skinOn?0:1;
+  post('/api/skin_on','on='+v).then(function(){skinOn=v;loadSkinState();toast(v?'时装覆写已开启':'时装覆写已关闭')});
+};
+function skinLatest(){
+  fetch('/api/skin_latest').then(function(){loadSkinState();toast('已应用全员最新时装')});
+}
+function skinClear(){
+  if(!confirm('确定重置全部干员时装规则？')) return;
+  fetch('/api/skin_clear').then(function(){
+    loadSkinState();
+    $('sk_msg').textContent='时装规则已全部重置';
+    closeSkinSheet();
+    toast('已重置全部时装规则');
+  });
+}
+
+var CHARS=null;
+function ensureChars(cb){
+  if(CHARS){cb();return}
+  $('char_cnt').textContent='检索中…';
+  gj('/api/chars').then(function(j){CHARS=j.list||[];cb()}).catch(function(){$('char_cnt').textContent='读取失败'});
+}
+function renderChars(){
+  var raw=$('charq').value||'';
+  $('char_clr').className='search-clr'+(raw?' show':'');
+  var box=$('charbox'); box.innerHTML='';
+  var qv=raw.trim().toLowerCase();
+  if(!qv){
+    $('char_cnt').textContent='';
+    box.innerHTML='<div class="sub" style="text-align:center;padding:16px 0">键入干员代号以检索档案</div>';
+    return;
+  }
+  if(!CHARS) return;
+  var wrap=document.createElement('div'); wrap.className='oplist';
+  var n=0, total=0;
+  for(var i=0;i<CHARS.length;i++){
+    var c=CHARS[i], nm=(c.name||c.id), id=(c.id||'');
+    if(nm.toLowerCase().indexOf(qv)<0 && id.toLowerCase().indexOf(qv)<0) continue;
+    ++total;
+    if(n<24){
+      var d=document.createElement('button'); d.type='button'; d.className='opcard';
+      d.innerHTML='<div style="min-width:0"><div class="opname"></div><div class="opid"></div></div><span class="optag">选择时装</span>';
+      d.firstChild.firstChild.textContent=nm;
+      d.firstChild.lastChild.textContent=id;
+      d.onclick=(function(cc){return function(){openSkins(cc.id,cc.name||cc.id)}})(c);
+      wrap.appendChild(d);
+      ++n;
+    }
+  }
+  $('char_cnt').textContent=total?('检索到 '+total+' 份'+(total>24?'（显示前 24）':'')):'无匹配';
+  if(!n){
+    box.innerHTML='<div class="sub" style="text-align:center;padding:16px 0">档案库中未找到匹配干员</div>';
+  } else {
+    box.appendChild(wrap);
+  }
+}
+function closeSkinSheet(){$('skinSheetWrap').className='sheet-wrap'}
+function openSkins(id,name){
+  $('sheetTitle').textContent=name||id;
+  $('sheetSub').textContent=id;
+  gj('/api/skins?char='+encodeURIComponent(id)).then(function(j){
+    var box=$('skinbox'); box.innerHTML='';
+    $('clr_one').onclick=function(){
+      var btn=this; btn.disabled=true;
+      post('/api/skin_clear_one','char='+encodeURIComponent(id)).then(function(){
+        $('sk_msg').textContent='已恢复 '+(name||id)+' 默认装束';
+        toast('已恢复 '+(name||id)+' 默认装束');
+        loadSkinState();
+        openSkins(id,name);
+        btn.disabled=false;
+      });
+    };
+    var list=j.list||[];
+    if(!list.length){
+      box.innerHTML='<div class="sub" style="text-align:center;padding:14px 0">该干员暂无可选时装</div>';
+    } else {
+      list.forEach(function(s){
+        var hit=(j.cur===s.id);
+        var b=document.createElement('button'); b.type='button';
+        b.className='skinrow'+(hit?' on':'');
+        b.innerHTML='<div style="min-width:0"><div class="opname"></div><div class="opid"></div></div><span class="skin-chk">'+(hit?'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"/></svg>':'')+'</span>';
+        b.firstChild.firstChild.textContent=s.name||s.id;
+        b.firstChild.lastChild.textContent=s.id||'';
+        b.onclick=function(){
+          post('/api/skin','char='+encodeURIComponent(id)+'&skin='+encodeURIComponent(s.id)).then(function(){
+            loadSkinState(); openSkins(id,name);
+            toast('已换装：'+(s.name||s.id));
+          });
+        };
+        box.appendChild(b);
+      });
+    }
+    $('skinSheetWrap').className='sheet-wrap show';
+  });
+}
+$('charq').oninput=function(){ensureChars(renderChars)};
+$('char_clr').onclick=function(){$('charq').value='';renderChars();$('charq').focus()};
+
+/* 卫戍协议 */
+var THEME_ON=0, THEME_COLORS=['#00D8FF','#FFB800','#22C55E','#FF4D4F'];
+function themeState(){
+  gj('/api/status').then(function(j){
+    THEME_ON=j.themeOn?1:0;
+    $('sw_theme').className='sw lg green'+(THEME_ON?' on':'');
+  });
+}
+function toggleTheme(){
+  var v=THEME_ON?0:1;
+  post('/api/ac_theme_on','on='+v).then(function(){THEME_ON=v;themeState();toast(v?'主题覆写已开启':'主题覆写已关闭')});
+}
+$('sw_theme').onclick=toggleTheme;
+function loadAC(){themeState();acFetch(0);loadBondBoost()}
+function acFetch(tryN){
+  gj('/api/ac_themes').then(function(j){
+    var list=(j&&j.list)||[], box=$('acbox');
+    if(!list.length && tryN<8){
+      box.innerHTML='<div class="sub">正在同步主题清单…</div>';
+      setTimeout(function(){acFetch(tryN+1)},500);
+      return;
+    }
+    box.innerHTML='';
+    if(!list.length){
+      box.innerHTML='<div class="sub">主题清单为空（服务端 n='+((j&&j.n)||0)+'）。进入一次卫戍协议后点「刷新清单」即可。</div>';
+      return;
+    }
+    var wrap=document.createElement('div'); wrap.className='themelist';
+    list.forEach(function(t,idx){
+      var hit=(j.cur===t.id), col=THEME_COLORS[idx%THEME_COLORS.length];
+      var b=document.createElement('button'); b.type='button';
+      b.className='themeitem'+(hit?' on':'');
+      b.innerHTML='<div class="row" style="gap:10px;min-width:0"><span class="theme-bar" style="background:'+col+'"></span><div style="min-width:0"><div class="opname"></div><div class="opid"></div></div></div><span class="optag'+(hit?' on':'')+'">'+(hit?'当前启用':'切换')+'</span>';
+      b.firstChild.lastChild.firstChild.textContent=t.name||t.id;
+      b.firstChild.lastChild.lastChild.textContent=t.id||'';
+      b.onclick=function(){
+        post('/api/ac_select','id='+encodeURIComponent(t.id)).then(function(){
+          loadAC(); toast('已切换主题：'+(t.name||t.id));
+        });
+      };
+      wrap.appendChild(b);
+    });
+    box.appendChild(wrap);
+  });
+}
+
+var BOND={v:1,at:0,timer:null};
+function bondClamp(v){v=parseInt(v);if(!isFinite(v)||isNaN(v))v=1;if(v<1)v=1;if(v>100)v=100;return v}
+function paintBond(){
+  $('bondBoostVal').textContent=BOND.v+'×';
+  if(!isBusy('bondBoostSlider')) $('bondBoostSlider').value=Math.min(10,BOND.v);
+  fillBar($('bondBoostSlider'));
+  [1,2,3,5,10,20,50].forEach(function(n){
+    $('pb_'+n).className='pre prts-num'+(BOND.v===n?' on':'');
+  });
+}
+function bondSend(v){
+  var now=Date.now(), gap=120-(now-BOND.at);
+  if(BOND.timer){clearTimeout(BOND.timer);BOND.timer=null}
+  if(gap<=0){BOND.at=now;post('/api/ac_bond_boost','n='+v);return}
+  BOND.timer=setTimeout(function(){BOND.timer=null;BOND.at=Date.now();post('/api/ac_bond_boost','n='+v)},gap);
+}
+function bbSlide(v){
+  fillBar($('bondBoostSlider'));
+  v=bondClamp(v); BOND.v=v;
+  paintBond();
+  $('bondMsg').textContent='实时调整：'+v+'×';
+  bondSend(v);
+}
+function bbPick(v){
+  $('bondBoostNum').value=v;
+  bbManual();
+}
+function bbManual(){
+  var v=bondClamp($('bondBoostNum').value);
+  $('bondBoostNum').value=v; BOND.v=v;
+  paintBond();
+  $('bondMsg').textContent='已设定为 '+v+'×';
+  post('/api/ac_bond_boost','n='+v).then(function(){toast('盟约增幅：'+v+'×')});
+}
+function loadBondBoost(){
+  gj('/api/ac_bond').then(function(j){
+    if(!j||!j.boost) return;
+    var v=bondClamp(j.boost);
+    BOND.v=v;
+    if(!isBusy('bondBoostNum')) $('bondBoostNum').value=v;
+    paintBond();
+  });
+}
+
+document.querySelectorAll('.tab').forEach(function(el){
+  el.onclick=function(){
+    document.querySelectorAll('.tab').forEach(function(e){e.className='tab'});
+    el.className='tab on';
+    ['battle','skin','ac'].forEach(function(k){$('p_'+k).style.display=(k===el.dataset.t?'':'none')});
+    if(el.dataset.t==='skin') loadSkinState();
+    if(el.dataset.t==='ac') loadAC();
+    window.scrollTo(0,0);
+  };
+});
+
+paint();
+paintBond();
+loadB();
+setInterval(loadB,3000);
+</script>
+</body>
+</html>

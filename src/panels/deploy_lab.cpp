@@ -65,8 +65,9 @@ static LastCard g_last[32];
 static volatile LONG g_lastN = 0;
 
 // 敌人图鉴
+#define ENEMY_MAX 4096
 struct EnemyEntry { char name[64]; char key[64]; int inStage; };
-static EnemyEntry g_enemies[2048];
+static EnemyEntry g_enemies[ENEMY_MAX];
 static volatile LONG g_enemyCount = 0;
 static char g_enemyKey[64] = { 0 };
 static char g_enemyFilter[32] = { 0 };
@@ -104,7 +105,9 @@ static MethodInfo *g_mCharTryGet = nullptr;
 static size_t g_offCharSkills = 0;
 
 static MethodInfo *g_mSkillData = nullptr;
-static MethodInfo *g_mGetName = nullptr;
+static bool AcObjReadable(void *obj);
+static bool LookupCharData(const char *charId, void **outCharData);
+static void CharNameFromCache(const char *charId, char *out, int cap);
 
 static Il2CppClass *g_enemyDbCls = nullptr;
 static MethodInfo *g_mEnemyName = nullptr;
@@ -225,6 +228,16 @@ static size_t g_offBtAbility = 0x38;        // BasicTalent.m_ability
 static size_t g_offBtParentMode = 0x40;     // BasicTalent.<parentMode>k__BackingField
 static Il2CppClass *g_kTalentData = nullptr;
 static MethodInfo *g_mTalentDup = nullptr;
+static MethodInfo *g_mTalentGetDesc = nullptr;
+static MethodInfo *g_mFormatRichText = nullptr;
+static void *g_origUiUpdateTalent = nullptr;
+static size_t g_offUiTalentPrefab = 0x78;  // UICharacterInfoTabGroupSubPanel._talentTextPair
+static size_t g_offUiTalentLayout = 0x80;  // UICharacterInfoTabGroupSubPanel._talentLayoutGroup
+static size_t g_offUiTalentList   = 0x88;  // UICharacterInfoTabGroupSubPanel.m_talentTextPair
+static Il2CppObject *g_tTalentPair = nullptr;
+static unsigned int  g_tTalentPairPin = 0;
+static MethodInfo *g_mTalentPairUpdate = nullptr;
+static MethodInfo *g_mGoGetActiveSelf = nullptr;
 static MethodInfo *g_mGetCharPath = nullptr;
 static MethodInfo *g_mGetTokenPath = nullptr;
 static MethodInfo *g_mResLoad = nullptr;
@@ -269,6 +282,58 @@ static volatile LONG g_replayIdx = 0;
 static unsigned long g_replayLast = 0;
 static Il2CppString *g_heldKey = nullptr; // 钉住的 key 字符串
 static Il2CppObject *g_heldEnemy = nullptr;
+
+// ---------------------------------------------------------------- 自定义攻击范围（15×15 网格）
+#define RANGE_RULE_MAX 64
+#define RANGE_ORIG_MAX 128
+struct RangeOrigBackup
+{
+    char          charId[48];
+    int           phaseN;
+    Il2CppString *phaseRange[8];
+    Il2CppString *bcdRange;
+    char          topRangeId[48];
+};
+struct CustomRangeRule
+{
+    char          charId[48];
+    char          charName[64];
+    char          customRangeId[64];
+    Il2CppString *customRangeStr;
+    unsigned int  customRangePin;
+    int           ver;
+    int           overrideSkill;
+    char          maskHex[60];
+    int           gridCount;
+    int           applied;
+};
+static RangeOrigBackup g_rangeOrigBackups[RANGE_ORIG_MAX];
+static volatile LONG   g_rangeOrigN = 0;
+static CustomRangeRule g_rangeRules[RANGE_RULE_MAX];
+static volatile LONG   g_rangeRuleN = 0;
+static volatile LONG   g_rangeOn = 1;
+static volatile LONG   g_rangeIniLoaded = 0;
+static volatile LONG   g_rangeEnableSet = 0;
+static volatile LONG   g_rangeVerSeq = 1;
+static volatile LONG   g_rangeDeckSyncReq = 0;
+static volatile LONG   g_rangeSyncPending = 0;
+
+static Il2CppClass *g_rangeDbCls = nullptr;
+static void        *g_rangeDb = nullptr;
+static size_t       g_offRangeDataMap = 0x58;
+static Il2CppClass *g_kRangeData = nullptr;
+static MethodInfo  *g_mRangeCtor = nullptr;
+static MethodInfo  *g_mRangeOnInit = nullptr;
+static size_t       g_offRangeId = 0x10;
+static size_t       g_offRangeDir = 0x18;
+static size_t       g_offRangeGrids = 0x20;
+static size_t       g_offCharPhases = 0xE0;
+static size_t       g_offPhaseRangeId = 0x18;
+static size_t       g_offSkillRangeId = 0x20;
+static MethodInfo  *g_mSkillDup = nullptr;
+static void        *g_origCharDefaultRangeId = nullptr;
+static void        *g_origCharModeRangeId = nullptr;
+static void        *g_origCharAssignSkill = nullptr;
 
 // ---------------------------------------------------------------- 本地换肤
 // 只做本地显示：ini 里 charId=skinId，进关前把 BattleCharacterData.skinData 换掉。
@@ -683,10 +748,15 @@ static void DoScan()
         int skill = 0;
         memcpy(&skill, (const char *)data + 0x108, 4);
         char nm[64] = { 0 };
-        if (g_mGetName && id[0])
+        if (id[0])
         {
-            Il2CppString *cs = NewStr(id);
-            if (cs) { void *a[1] = { cs }; Il2CppObject *r = ir::Invoke(g_mGetName, nullptr, a); CsToUtf8((Il2CppString *)r, nm, sizeof(nm)); }
+            CharNameFromCache(id, nm, sizeof(nm));
+            if (!nm[0])
+            {
+                void *cd = nullptr;
+                if (LookupCharData(id, &cd) && AcObjReadable(cd))
+                    CsToUtf8(*(Il2CppString **)((const char *)cd + 0x10), nm, sizeof(nm));
+            }
         }
         LONG k = g_lastN;
         snprintf(g_last[k].id, sizeof(g_last[k].id), "%s", id);
@@ -954,7 +1024,7 @@ static void DoLoadEnemies()
     const int elemSize = isKV ? 16 : 8;
 
     const char *base = (const char *)arr + 0x20;
-    for (int i = 0; i < count && g_enemyCount < 2048; ++i)
+    for (int i = 0; i < count && g_enemyCount < ENEMY_MAX; ++i)
     {
         const char *slot = base + (size_t)i * (size_t)elemSize;
         Il2CppString *key = nullptr;
@@ -987,6 +1057,11 @@ static void DoLoadEnemies()
         void *ld = (bc2 && g_offLevelData) ? FieldPtr(bc2, g_offLevelData) : nullptr;
         void *larr = ld ? *(void **)((const char *)ld + 0x70) : nullptr;
         int marked = 0;
+        auto markKey = [&](const char *sk) {
+            if (!sk || !sk[0]) return;
+            for (LONG j = 0; j < g_enemyCount; ++j)
+                if (strcmp(g_enemies[j].key, sk) == 0 && !g_enemies[j].inStage) { g_enemies[j].inStage = 1; ++marked; break; }
+        };
         if (Plausible(larr))
         {
             const int32_t ln2 = *(const int32_t *)((const char *)larr + 0x18);
@@ -996,9 +1071,20 @@ static void DoLoadEnemies()
                 if (!Plausible(e)) continue;
                 char sk[64] = { 0 };
                 CsToUtf8(*(Il2CppString **)((const char *)e + 0x20), sk, sizeof(sk));
-                if (!sk[0]) continue;
-                for (LONG j = 0; j < g_enemyCount; ++j)
-                    if (strcmp(g_enemies[j].key, sk) == 0) { g_enemies[j].inStage = 1; ++marked; break; }
+                markKey(sk);
+            }
+        }
+        void *drefs = ld ? *(void **)((const char *)ld + 0x78) : nullptr;
+        if (Plausible(drefs))
+        {
+            const int32_t dn = *(const int32_t *)((const char *)drefs + 0x18);
+            for (int32_t i = 0; i < dn; ++i)
+            {
+                void *r = ((void **)((const char *)drefs + 0x20))[i];
+                if (!Plausible(r)) continue;
+                char sk[64] = { 0 };
+                CsToUtf8(*(Il2CppString **)((const char *)r + 0x18), sk, sizeof(sk));
+                markKey(sk);
             }
         }
         Log("[enemy] 本关可用 %d 个，图鉴共 %d 条", marked, (int)g_enemyCount);
@@ -1606,6 +1692,555 @@ static void AddUniqueStr64(char (*arr)[64], int *ioN, int maxN, const char *s)
     (*ioN)++;
 }
 
+// ================================================================ 自定义攻击范围引擎（15×15）
+static void RangeMaskClear(char out[60])
+{
+    for (int i = 0; i < 57; ++i) out[i] = '0';
+    out[57] = 0;
+}
+
+static int RangeHexVal(char ch)
+{
+    if (ch >= '0' && ch <= '9') return ch - '0';
+    if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+    if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+    return -1;
+}
+
+static char RangeHexChar(int v)
+{
+    static const char kHex[] = "0123456789ABCDEF";
+    return kHex[v & 0xF];
+}
+
+static int RangeMaskGetBit(const char *hex, int idx)
+{
+    if (!hex || idx < 0 || idx >= 225) return 0;
+    const int k = idx >> 2;
+    const int v = RangeHexVal(hex[k]);
+    if (v < 0) return 0;
+    return (v >> (idx & 3)) & 1;
+}
+
+static void RangeMaskSetBit(char *hex, int idx)
+{
+    if (!hex || idx < 0 || idx >= 225) return;
+    const int k = idx >> 2;
+    int v = RangeHexVal(hex[k]);
+    if (v < 0) v = 0;
+    v |= (1 << (idx & 3));
+    hex[k] = RangeHexChar(v);
+}
+
+static int RangeMaskCount(const char *hex)
+{
+    if (!hex) return 0;
+    int c = 0;
+    for (int i = 0; i < 225; ++i)
+        if (RangeMaskGetBit(hex, i)) ++c;
+    return c;
+}
+
+static int RangeMaskNormalize(const char *in, char out[60])
+{
+    RangeMaskClear(out);
+    if (!in) return 0;
+    for (int k = 0; k < 57 && in[k]; ++k)
+    {
+        int v = RangeHexVal(in[k]);
+        if (v < 0) v = 0;
+        if (k == 56) v &= 0x1;   // 第 225 位起为填充位（225 = 56*4 + 1，仅 bit 0 有效）
+        out[k] = RangeHexChar(v);
+    }
+    out[57] = 0;
+    return RangeMaskCount(out);
+}
+
+static int RangeFindRuleIdx(const char *charId)
+{
+    if (!charId || !charId[0]) return -1;
+    const LONG n = g_rangeRuleN;
+    for (LONG i = 0; i < n && i < RANGE_RULE_MAX; ++i)
+        if (strcmp(g_rangeRules[i].charId, charId) == 0) return (int)i;
+    return -1;
+}
+
+static RangeOrigBackup *RangeFindBackup(const char *charId)
+{
+    if (!charId || !charId[0]) return nullptr;
+    const LONG n = g_rangeOrigN;
+    for (LONG i = 0; i < n && i < RANGE_ORIG_MAX; ++i)
+        if (strcmp(g_rangeOrigBackups[i].charId, charId) == 0) return &g_rangeOrigBackups[i];
+    return nullptr;
+}
+
+static RangeOrigBackup *RangeEnsureBackupSlot(const char *charId)
+{
+    RangeOrigBackup *b = RangeFindBackup(charId);
+    if (b) return b;
+    if (g_rangeOrigN >= RANGE_ORIG_MAX) return nullptr;
+    LONG idx = g_rangeOrigN;
+    memset(&g_rangeOrigBackups[idx], 0, sizeof(g_rangeOrigBackups[idx]));
+    snprintf(g_rangeOrigBackups[idx].charId, sizeof(g_rangeOrigBackups[idx].charId), "%s", charId);
+    InterlockedIncrement(&g_rangeOrigN);
+    return &g_rangeOrigBackups[idx];
+}
+
+static void RangeSaveIni()
+{
+    static char body[16384];
+    size_t o = 0;
+    o += (size_t)snprintf(body + o, sizeof(body) - o,
+                          "; ArkTools 自定义攻击范围（格式：ruleN=charId|overrideSkill|maskHex57）\r\n");
+    o += (size_t)snprintf(body + o, sizeof(body) - o, "enable=%d\r\n", g_rangeOn ? 1 : 0);
+    const LONG n = g_rangeRuleN;
+    for (LONG i = 0; i < n && o + 200 < sizeof(body); ++i)
+    {
+        if (!g_rangeRules[i].charId[0] || !g_rangeRules[i].maskHex[0]) continue;
+        o += (size_t)snprintf(body + o, sizeof(body) - o, "rule%d=%s|%d|%s\r\n",
+                              (int)i, g_rangeRules[i].charId, g_rangeRules[i].overrideSkill ? 1 : 0,
+                              g_rangeRules[i].maskHex);
+    }
+    IniWriteSection("CustomRanges", body);
+    Log("[range] 已保存 %d 条规则到 arktools.ini [CustomRanges]（enable=%d）",
+        (int)n, g_rangeOn ? 1 : 0);
+}
+
+static void RangeLoadIni()
+{
+    InterlockedExchange(&g_rangeIniLoaded, 1);
+    InterlockedExchange(&g_rangeRuleN, 0);
+    InterlockedExchange(&g_rangeEnableSet, 0);
+
+    wchar_t path[MAX_PATH] = { 0 };
+    if (!ArkSettingsPathW(path, MAX_PATH, L"arktools.ini")) return;
+    FILE *f = _wfopen(path, L"r");
+    if (!f) return;
+
+    char sect[64] = { 0 };
+    char line[512];
+    while (fgets(line, sizeof(line), f))
+    {
+        char *p = line;
+        while (*p == ' ' || *p == '\t') ++p;
+        if (*p == 0 || *p == '\r' || *p == '\n' || *p == ';' || *p == '#') continue;
+        if (*p == '[')
+        {
+            char *close = strchr(p, ']');
+            const size_t n = close ? (size_t)(close - p - 1) : 0;
+            if (n > 0 && n < sizeof(sect)) { memcpy(sect, p + 1, n); sect[n] = 0; }
+            else sect[0] = 0;
+            continue;
+        }
+        if (!SkinEqNoCase(sect, "CustomRanges")) continue;
+        char *eq = strchr(p, '=');
+        if (!eq) continue;
+        *eq = 0;
+        char *k = p, *v = eq + 1;
+        SkinTrim(k); SkinTrim(v);
+        if (!k[0] || !v[0]) continue;
+        if (SkinEqNoCase(k, "enable"))
+        {
+            InterlockedExchange(&g_rangeOn, (atoi(v) != 0) ? 1 : 0);
+            InterlockedExchange(&g_rangeEnableSet, 1);
+            continue;
+        }
+        if (g_rangeRuleN >= RANGE_RULE_MAX) continue;
+        char *b1 = strchr(v, '|');
+        if (!b1) continue;
+        *b1 = 0;
+        char *s2 = b1 + 1;
+        char *b2 = strchr(s2, '|');
+        if (!b2) continue;
+        *b2 = 0;
+        char *s3 = b2 + 1;
+        SkinTrim(v); SkinTrim(s2); SkinTrim(s3);
+        if (!v[0] || !s3[0]) continue;
+
+        char norm[60];
+        const int cnt = RangeMaskNormalize(s3, norm);
+        if (cnt <= 0) continue;
+
+        LONG ri = g_rangeRuleN;
+        memset(&g_rangeRules[ri], 0, sizeof(g_rangeRules[ri]));
+        snprintf(g_rangeRules[ri].charId, sizeof(g_rangeRules[ri].charId), "%s", v);
+        g_rangeRules[ri].overrideSkill = (atoi(s2) != 0) ? 1 : 0;
+        snprintf(g_rangeRules[ri].maskHex, sizeof(g_rangeRules[ri].maskHex), "%s", norm);
+        g_rangeRules[ri].gridCount = cnt;
+        g_rangeRules[ri].ver = (int)InterlockedIncrement(&g_rangeVerSeq);
+        snprintf(g_rangeRules[ri].customRangeId, sizeof(g_rangeRules[ri].customRangeId),
+                 "ark_cr_%s_v%d", g_rangeRules[ri].charId, g_rangeRules[ri].ver);
+        g_rangeRules[ri].applied = 0;
+        InterlockedIncrement(&g_rangeRuleN);
+    }
+    fclose(f);
+    if (g_rangeRuleN > 0 && !g_rangeEnableSet) InterlockedExchange(&g_rangeOn, 1);
+    if (g_rangeRuleN > 0) InterlockedExchange(&g_rangeSyncPending, 1);
+    Log("[range] 载入完成：%d 条规则，开关=%d", (int)g_rangeRuleN, (int)g_rangeOn);
+}
+
+static void *RangeEnsureDb()
+{
+    if (!g_rangeDbCls) g_rangeDbCls = FindClassEx("Torappu.RangeDB", "Torappu", "RangeDB");
+    if (!g_rangeDb && g_rangeDbCls) g_rangeDb = ReadSingleton(g_rangeDbCls);
+    if (!AcObjReadable(g_rangeDb)) return nullptr;
+    void *dict = *(void **)((const char *)g_rangeDb + g_offRangeDataMap);
+    return AcObjReadable(dict) ? dict : nullptr;
+}
+
+static void RangeFillCharName(const char *charId, char *out, int cap)
+{
+    if (!out || cap <= 0) return;
+    if (out[0]) return;
+    CharNameFromCache(charId, out, cap);
+    if (out[0]) return;
+    void *cd = nullptr;
+    if (LookupCharData(charId, &cd) && AcObjReadable(cd))
+        CsToUtf8(*(Il2CppString **)((const char *)cd + 0x10), out, cap);
+}
+
+static bool RangeBackupCharPhases(const char *charId, void *charData)
+{
+    if (!charId || !charId[0] || !AcObjReadable(charData)) return false;
+    RangeOrigBackup *bk = RangeEnsureBackupSlot(charId);
+    if (!bk) return false;
+    void *phases = *(void **)((const char *)charData + g_offCharPhases);
+    if (!AcObjReadable(phases)) return false;
+    const int32_t len = *(const int32_t *)((const char *)phases + 0x18);
+    if (len <= 0 || len > 16) return false;
+
+    void **items = (void **)((const char *)phases + 0x20);
+    if (bk->phaseN == 0)
+    {
+        const int lim = (len < 8) ? len : 8;
+        for (int p = 0; p < lim; ++p)
+        {
+            void *ph = items[p];
+            if (!AcObjReadable(ph)) continue;
+            if (p == 0)
+            {
+                FieldInfo *fr = ArkReflectFindField(*(Il2CppClass **)ph, "rangeId", nullptr);
+                if (fr && ir::Api().il2cpp_field_get_offset)
+                    g_offPhaseRangeId = ir::Api().il2cpp_field_get_offset(fr);
+            }
+            Il2CppString *rs = *(Il2CppString **)((const char *)ph + g_offPhaseRangeId);
+            char buf[64] = { 0 };
+            CsToUtf8(rs, buf, sizeof(buf));
+            if (strncmp(buf, "ark_cr_", 7) == 0) continue;
+            if (AcObjReadable(rs) && ArkGcPin)
+            {
+                unsigned int pin = ArkGcPin((Il2CppObject *)rs);
+                (void)pin;
+            }
+            bk->phaseRange[p] = rs;
+            if (buf[0]) snprintf(bk->topRangeId, sizeof(bk->topRangeId), "%s", buf);
+        }
+        bk->phaseN = lim;
+    }
+    return true;
+}
+
+static int RangeReadGridsToMask(const char *rangeId, char outMask[60])
+{
+    RangeMaskClear(outMask);
+    if (!rangeId || !rangeId[0]) return 0;
+    void *dict = RangeEnsureDb();
+    if (!dict) return 0;
+    MethodInfo *mTry = ir::ClassMethod(*(Il2CppClass **)dict, "TryGetValue", 2);
+    if (!mTry) return 0;
+
+    Il2CppString *rs = NewStr(rangeId);
+    if (!rs) return 0;
+    void *rd = nullptr;
+    void *ta[2] = { rs, &rd };
+    Il2CppObject *ok = ir::Invoke(mTry, dict, ta);
+    if (!ok || !UnboxBool(ok) || !AcObjReadable(rd)) return 0;
+
+    void *grids = *(void **)((const char *)rd + g_offRangeGrids);
+    if (!AcObjReadable(grids)) return 0;
+    Il2CppClass *kList = *(Il2CppClass **)grids;
+    MethodInfo *mCnt = ir::ClassMethod(kList, "get_Count", 0);
+    MethodInfo *mItem = ir::ClassMethod(kList, "get_Item", 1);
+    if (!mCnt || !mItem || !ir::Api().il2cpp_object_unbox) return 0;
+
+    Il2CppObject *cntObj = ir::Invoke(mCnt, grids, nullptr);
+    const int cnt = cntObj ? ir::UnboxInt(cntObj) : 0;
+    for (int i = 0; i < cnt && i < 256; ++i)
+    {
+        int idxParam = i;
+        void *ia[1] = { &idxParam };
+        Il2CppObject *box = ir::Invoke(mItem, grids, ia);
+        if (!box) continue;
+        const int32_t *gp = (const int32_t *)ir::Api().il2cpp_object_unbox(box);
+        if (!gp) continue;
+        const int row = gp[0];
+        const int col = gp[1];
+        if (row >= -7 && row <= 7 && col >= -7 && col <= 7)
+        {
+            const int vr = 7 - row;
+            const int vc = col + 7;
+            RangeMaskSetBit(outMask, vr * 15 + vc);
+        }
+    }
+    return cnt;
+}
+
+static bool RangeBuildAndRegister(CustomRangeRule &r)
+{
+    Il2CppApi &api = ir::Api();
+    void *dict = RangeEnsureDb();
+    if (!dict || !g_kRangeData || !g_mRangeCtor || !g_mRangeOnInit || !api.il2cpp_object_new) return false;
+    if (r.gridCount <= 0) return false;
+
+    if (!r.customRangeId[0])
+    {
+        r.ver = (int)InterlockedIncrement(&g_rangeVerSeq);
+        snprintf(r.customRangeId, sizeof(r.customRangeId), "ark_cr_%s_v%d", r.charId, r.ver);
+    }
+
+    Il2CppObject *rd = api.il2cpp_object_new(g_kRangeData);
+    if (!rd) return false;
+    ir::Invoke(g_mRangeCtor, rd, nullptr);
+
+    Il2CppString *idStr = NewStr(r.customRangeId);
+    if (!idStr) return false;
+    const unsigned int oldPin = r.customRangePin;
+    const unsigned int newPin = ArkGcPin ? ArkGcPin((Il2CppObject *)idStr) : 0;
+
+    int32_t dirRight = 1;
+    memcpy((char *)rd + g_offRangeId, &idStr, sizeof(void *));
+    memcpy((char *)rd + g_offRangeDir, &dirRight, 4);
+
+    void *grids = *(void **)((const char *)rd + g_offRangeGrids);
+    if (!AcObjReadable(grids)) { if (newPin && ArkGcUnpin) ArkGcUnpin(newPin); return false; }
+    MethodInfo *mAdd = ir::ClassMethod(*(Il2CppClass **)grids, "Add", 1);
+    if (!mAdd) { if (newPin && ArkGcUnpin) ArkGcUnpin(newPin); return false; }
+
+    struct GridPosPod { int32_t row; int32_t col; };
+    for (int idx = 0; idx < 225; ++idx)
+    {
+        if (!RangeMaskGetBit(r.maskHex, idx)) continue;
+        const int vr = idx / 15;
+        const int vc = idx % 15;
+        GridPosPod gp;
+        gp.row = 7 - vr;
+        gp.col = vc - 7;
+        void *aa[1] = { &gp };
+        ir::Invoke(mAdd, grids, aa);
+    }
+
+    ir::Invoke(g_mRangeOnInit, rd, nullptr);
+
+    MethodInfo *mSet = ir::ClassMethod(*(Il2CppClass **)dict, "set_Item", 2);
+    if (!mSet) { if (newPin && ArkGcUnpin) ArkGcUnpin(newPin); return false; }
+    void *sa[2] = { idStr, rd };
+    ir::Invoke(mSet, dict, sa);
+
+    r.customRangeStr = idStr;
+    r.customRangePin = newPin;
+    if (oldPin && ArkGcUnpin) ArkGcUnpin(oldPin);
+    return true;
+}
+
+static void RangeApplyCharPhases(const char *charId, Il2CppString *newRangeStr, bool restoreOrig)
+{
+    void *cd = nullptr;
+    if (!LookupCharData(charId, &cd) || !AcObjReadable(cd)) return;
+    RangeBackupCharPhases(charId, cd);
+    RangeOrigBackup *bk = RangeFindBackup(charId);
+
+    void *phases = *(void **)((const char *)cd + g_offCharPhases);
+    if (!AcObjReadable(phases)) return;
+    const int32_t len = *(const int32_t *)((const char *)phases + 0x18);
+    if (len <= 0 || len > 16) return;
+    void **items = (void **)((const char *)phases + 0x20);
+    const int lim = (len < 8) ? len : 8;
+    for (int p = 0; p < lim; ++p)
+    {
+        void *ph = items[p];
+        if (!AcObjReadable(ph)) continue;
+        Il2CppString *val = restoreOrig ? (bk ? bk->phaseRange[p] : nullptr) : newRangeStr;
+        if (restoreOrig && !val) continue;
+        if (!restoreOrig && !val) continue;
+        memcpy((char *)ph + g_offPhaseRangeId, &val, sizeof(void *));
+    }
+}
+
+static void RangeSyncAll(const char *restoreTarget)
+{
+    if (!RangeEnsureDb() && !(restoreTarget && restoreTarget[0])) return;
+    if (restoreTarget && restoreTarget[0])
+    {
+        if (strcmp(restoreTarget, "*") == 0)
+        {
+            const LONG bn = g_rangeOrigN;
+            for (LONG i = 0; i < bn && i < RANGE_ORIG_MAX; ++i)
+                if (g_rangeOrigBackups[i].charId[0])
+                    RangeApplyCharPhases(g_rangeOrigBackups[i].charId, nullptr, true);
+        }
+        else
+        {
+            RangeApplyCharPhases(restoreTarget, nullptr, true);
+        }
+    }
+
+    const LONG n = g_rangeRuleN;
+    for (LONG i = 0; i < n && i < RANGE_RULE_MAX; ++i)
+    {
+        CustomRangeRule &r = g_rangeRules[i];
+        if (!r.charId[0]) continue;
+        RangeFillCharName(r.charId, r.charName, sizeof(r.charName));
+        if (g_rangeOn)
+        {
+            if (!r.applied || !r.customRangeStr)
+            {
+                if (RangeBuildAndRegister(r))
+                {
+                    RangeApplyCharPhases(r.charId, r.customRangeStr, false);
+                    r.applied = 1;
+                }
+            }
+            else
+            {
+                RangeApplyCharPhases(r.charId, r.customRangeStr, false);
+            }
+        }
+        else
+        {
+            RangeApplyCharPhases(r.charId, nullptr, true);
+            r.applied = 0;
+        }
+    }
+
+    if (ArkBattleLive())
+    {
+        InterlockedExchange(&g_rangeDeckSyncReq, 1);
+        ArkTaskPostMain([](void *) { ArkDeployPump(); }, nullptr, "range.deck");
+    }
+}
+
+static void RangeSyncDeckOnMain()
+{
+    if (!ArkBattleLive() || !g_bcCls || !g_mGetDeck || !g_mGetCards) return;
+    void *bc = ReadSingleton(g_bcCls);
+    if (!AcObjReadable(bc)) return;
+    const int side = (g_side >= 0) ? g_side : 0;
+    void *sa[1] = { (void *)&side };
+    void *deck = ir::Invoke(g_mGetDeck, bc, sa);
+    if (!AcObjReadable(deck)) return;
+    Il2CppObject *cards = ir::Invoke(g_mGetCards, deck, nullptr);
+    if (!AcObjReadable(cards)) return;
+
+    const int32_t n = *(const int32_t *)((const char *)cards + 0x18);
+    void **items = (void **)((const char *)cards + 0x20);
+    for (int32_t i = 0; i < n && i < 128; ++i)
+    {
+        void *card = items[i];
+        if (!AcObjReadable(card)) continue;
+        void *datas[2] = {
+            *(void **)((const char *)card + 0x20),
+            *(void **)((const char *)card + 0x28)
+        };
+        for (int di = 0; di < 2; ++di)
+        {
+            void *bcd = datas[di];
+            if (!AcObjReadable(bcd)) continue;
+            if (di == 1 && bcd == datas[0]) continue;
+            const unsigned char isTok = *(const unsigned char *)((const char *)bcd + 0x90);
+            if (isTok != 0) continue;
+
+            char cid[48] = { 0 };
+            CsToUtf8(*(Il2CppString **)((const char *)bcd + 0x10), cid, sizeof(cid));
+            if (!cid[0]) continue;
+
+            Il2CppString *curRid = *(Il2CppString **)((const char *)bcd + 0x58);
+            char curBuf[64] = { 0 };
+            CsToUtf8(curRid, curBuf, sizeof(curBuf));
+            RangeOrigBackup *bk = RangeEnsureBackupSlot(cid);
+            if (bk && curBuf[0] && strncmp(curBuf, "ark_cr_", 7) != 0 && !bk->bcdRange)
+            {
+                if (AcObjReadable(curRid) && ArkGcPin) { unsigned int p = ArkGcPin((Il2CppObject *)curRid); (void)p; }
+                bk->bcdRange = curRid;
+            }
+
+            const int ri = g_rangeOn ? RangeFindRuleIdx(cid) : -1;
+            if (ri >= 0 && g_rangeRules[ri].customRangeStr)
+            {
+                Il2CppString *ns = g_rangeRules[ri].customRangeStr;
+                memcpy((char *)bcd + 0x58, &ns, sizeof(void *));
+            }
+            else if (bk)
+            {
+                int ep = 0;
+                memcpy(&ep, (const char *)bcd + 0x44, 4);
+                if (ep < 0) ep = 0;
+                if (bk->phaseN > 0 && ep >= bk->phaseN) ep = bk->phaseN - 1;
+                Il2CppString *origStr = bk->bcdRange ? bk->bcdRange : (bk->phaseN > 0 ? bk->phaseRange[ep] : nullptr);
+                if (origStr) memcpy((char *)bcd + 0x58, &origStr, sizeof(void *));
+            }
+        }
+    }
+}
+
+static const CustomRangeRule *RangeFindMatchForCharObj(void *charObj)
+{
+    if (!g_rangeOn || g_rangeRuleN <= 0 || !AcObjReadable(charObj)) return nullptr;
+    void *bcd = *(void **)((const char *)charObj + g_offCharData);
+    if (!AcObjReadable(bcd)) return nullptr;
+    if (*(const unsigned char *)((const char *)bcd + 0x90) != 0) return nullptr;
+    char cid[48] = { 0 };
+    CsToUtf8(*(Il2CppString **)((const char *)bcd + 0x10), cid, sizeof(cid));
+    if (!cid[0]) return nullptr;
+    const LONG n = g_rangeRuleN;
+    for (LONG i = 0; i < n && i < RANGE_RULE_MAX; ++i)
+    {
+        if (strcmp(g_rangeRules[i].charId, cid) == 0 && g_rangeRules[i].customRangeStr)
+            return &g_rangeRules[i];
+    }
+    return nullptr;
+}
+
+static Il2CppString *DetourCharDefaultRangeId(void *self, void *talentMap, void *mi)
+{
+    typedef Il2CppString *(*Fn)(void *, void *, void *);
+    Fn orig = (Fn)g_origCharDefaultRangeId;
+    Il2CppString *ret = orig ? orig(self, talentMap, mi) : nullptr;
+    const CustomRangeRule *r = RangeFindMatchForCharObj(self);
+    if (r && r->customRangeStr) return r->customRangeStr;
+    return ret;
+}
+
+static Il2CppString *DetourCharModeRangeId(void *self, void *mode, unsigned char usage, void *mi)
+{
+    typedef Il2CppString *(*Fn)(void *, void *, unsigned char, void *);
+    Fn orig = (Fn)g_origCharModeRangeId;
+    Il2CppString *ret = orig ? orig(self, mode, usage, mi) : nullptr;
+    const CustomRangeRule *r = RangeFindMatchForCharObj(self);
+    if (r && r->overrideSkill && r->customRangeStr) return r->customRangeStr;
+    return ret;
+}
+
+static void DetourCharAssignSkill(void *self, void *skillData, void *extBb, void *talentMap, void *mi)
+{
+    typedef void (*Fn)(void *, void *, void *, void *, void *);
+    Fn orig = (Fn)g_origCharAssignSkill;
+    if (!orig) return;
+
+    void *useData = skillData;
+    const CustomRangeRule *r = RangeFindMatchForCharObj(self);
+    if (r && r->overrideSkill && r->customRangeStr && AcObjReadable(skillData) && g_mSkillDup)
+    {
+        Il2CppObject *dup = ir::Invoke(g_mSkillDup, skillData, nullptr);
+        if (AcObjReadable(dup))
+        {
+            Il2CppString *ns = r->customRangeStr;
+            memcpy((char *)dup + g_offSkillRangeId, &ns, sizeof(void *));
+            useData = dup;
+        }
+    }
+    orig(self, useData, extBb, talentMap, mi);
+}
+
 static int CollectCharTalents(const char *charId, CharTalentInfo *outArr, int maxN,
                               char (*outTokens)[64], int *outTokN, int maxTok,
                               char *outCharName, int charNameCap)
@@ -1626,11 +2261,6 @@ static int CollectCharTalents(const char *charId, CharTalentInfo *outArr, int ma
         Il2CppString *ns = *(Il2CppString **)((const char *)cd + 0x10); // CharacterData.name
         CsToUtf8(ns, outCharName, charNameCap);
         if (!outCharName[0]) CharNameFromCache(charId, outCharName, charNameCap);
-        if (!outCharName[0] && g_mGetName)
-        {
-            Il2CppString *cs = NewStr(charId);
-            if (cs) { void *a[1] = { cs }; Il2CppObject *r = ir::Invoke(g_mGetName, nullptr, a); CsToUtf8((Il2CppString *)r, outCharName, charNameCap); }
-        }
     }
 
     int count = 0;
@@ -2128,27 +2758,99 @@ static int SkinListOf(const char *charId, char ids[][96], char names[][64], int 
     return got;
 }
 
-// 取该角色 sortId 最大的皮肤（发布最晚的那款）
-static bool SkinLatestOf(const char *charId, char *outId, int cap)
+static volatile LONG g_skinLatestOffInit = 0;
+static size_t g_offSkDisp     = 0xB0;
+static size_t g_offSkDynId    = 0x38;
+static size_t g_offDsSort     = 0x80;
+static size_t g_offDsGetTime  = 0x90;
+static size_t g_offDsOnYear   = 0x98;
+static size_t g_offDsOnPeriod = 0x9C;
+
+static void SkinEnsureLatestOffsets(void *sk, void *ds)
+{
+    if (InterlockedCompareExchange(&g_skinLatestOffInit, 1, 0) != 0) return;
+    Il2CppApi &api = ir::Api();
+    if (!api.il2cpp_field_get_offset) return;
+    Il2CppClass *own = nullptr;
+    if (AcObjReadable(sk))
+    {
+        Il2CppClass *ks = *(Il2CppClass **)sk;
+        if (FieldInfo *f = ArkReflectFindField(ks, "displaySkin", &own))   g_offSkDisp  = api.il2cpp_field_get_offset(f);
+        if (FieldInfo *f = ArkReflectFindField(ks, "m_dynIllustId", &own)) g_offSkDynId = api.il2cpp_field_get_offset(f);
+    }
+    if (AcObjReadable(ds))
+    {
+        Il2CppClass *kd = *(Il2CppClass **)ds;
+        if (FieldInfo *f = ArkReflectFindField(kd, "sortId", &own))   g_offDsSort     = api.il2cpp_field_get_offset(f);
+        if (FieldInfo *f = ArkReflectFindField(kd, "getTime", &own))  g_offDsGetTime  = api.il2cpp_field_get_offset(f);
+        if (FieldInfo *f = ArkReflectFindField(kd, "onYear", &own))   g_offDsOnYear   = api.il2cpp_field_get_offset(f);
+        if (FieldInfo *f = ArkReflectFindField(kd, "onPeriod", &own)) g_offDsOnPeriod = api.il2cpp_field_get_offset(f);
+    }
+    Log("[skin] 最新排序偏移 disp=0x%zx dyn=0x%zx getTime=0x%zx year=0x%zx period=0x%zx sort=0x%zx",
+        g_offSkDisp, g_offSkDynId, g_offDsGetTime, g_offDsOnYear, g_offDsOnPeriod, g_offDsSort);
+}
+
+// 按真实实装时间选最新皮肤：isCustom('@') > getTime > onYear > onPeriod > hasDyn > sortId
+static bool SkinLatestOf(const char *charId, char *outId, int cap,
+                         long long *outGt = nullptr, int *outYr = nullptr, int *outPd = nullptr, int *outSort = nullptr)
 {
     static char ids[64][96];
     static char names[64][64];
     const int n = SkinListOf(charId, ids, names, 64);
     if (n <= 0) return false;
-    int best = -1, bestSort = -2147483647;
+
+    int best = -1;
+    int bestCustom = -1, bestYear = -1, bestPeriod = -1, bestDyn = -1, bestSort = -2147483647;
+    long long bestGt = -1;
+
+    Il2CppApi &api = ir::Api();
     for (int i = 0; i < n; ++i)
     {
+        const int isCustom = (strchr(ids[i], '@') != nullptr) ? 1 : 0;
+        long long gt = 0;
+        int yr = 0, pd = 0, hasDyn = 0, sort = 0;
+
         void *sk = SkinResolveListed(ids[i]);
-        int sort = 0;
-        if (Plausible(sk))
+        if (AcObjReadable(sk))
         {
-            void *ds = *(void **)((const char *)sk + 0xB0);
-            if (Plausible(ds)) memcpy(&sort, (const char *)ds + 0x80, 4);   // DisplaySkin.sortId
+            void *ds = *(void **)((const char *)sk + g_offSkDisp);
+            if (!g_skinLatestOffInit && AcObjReadable(ds)) SkinEnsureLatestOffsets(sk, ds);
+            ds = *(void **)((const char *)sk + g_offSkDisp);
+            if (AcObjReadable(ds))
+            {
+                memcpy(&sort, (const char *)ds + g_offDsSort, 4);
+                memcpy(&gt,   (const char *)ds + g_offDsGetTime, 8);
+                memcpy(&yr,   (const char *)ds + g_offDsOnYear, 4);
+                memcpy(&pd,   (const char *)ds + g_offDsOnPeriod, 4);
+                if (gt < 0) gt = 0;
+                if (yr < 0) yr = 0;
+                if (pd < 0) pd = 0;
+            }
+            Il2CppString *dynStr = *(Il2CppString **)((const char *)sk + g_offSkDynId);
+            if (AcObjReadable(dynStr) && api.il2cpp_string_length && api.il2cpp_string_length(dynStr) > 0)
+                hasDyn = 1;
         }
-        if (sort > bestSort) { bestSort = sort; best = i; }
+
+        bool better = (best < 0);
+        if (!better && isCustom != bestCustom) better = isCustom > bestCustom;
+        else if (!better && gt != bestGt)      better = gt > bestGt;
+        else if (!better && yr != bestYear)    better = yr > bestYear;
+        else if (!better && pd != bestPeriod)  better = pd > bestPeriod;
+        else if (!better && hasDyn != bestDyn) better = hasDyn > bestDyn;
+        else if (!better && sort != bestSort)  better = sort > bestSort;
+
+        if (better)
+        {
+            best = i;
+            bestCustom = isCustom; bestGt = gt; bestYear = yr; bestPeriod = pd; bestDyn = hasDyn; bestSort = sort;
+        }
     }
     if (best < 0) return false;
     snprintf(outId, cap, "%s", ids[best]);
+    if (outGt)   *outGt   = bestGt;
+    if (outYr)   *outYr   = bestYear;
+    if (outPd)   *outPd   = bestPeriod;
+    if (outSort) *outSort = bestSort;
     return true;
 }
 
@@ -2208,13 +2910,21 @@ static void DoSkinLatestAll()
     if (g_allCharN <= 0) DoLoadAllChars();
     if (g_allCharN <= 0) { Log("[skin] 全角色列表为空，无法一键"); return; }
     const LONG total = g_allCharN;
-    int got = 0, miss = 0;
+    int got = 0, miss = 0, sampleLogged = 0;
     for (LONG i = 0; i < total; ++i)
     {
         char sid[96] = { 0 };
-        if (!SkinLatestOf(g_allCharId[i], sid, sizeof(sid))) { ++miss; continue; }
+        long long gt = 0;
+        int yr = 0, pd = 0, sort = 0;
+        if (!SkinLatestOf(g_allCharId[i], sid, sizeof(sid), &gt, &yr, &pd, &sort)) { ++miss; continue; }
         SkinSetRule(g_allCharId[i], sid, false);
         ++got;
+        if (sampleLogged < 5 && strchr(sid, '@'))
+        {
+            Log("[skin] 一键样例 %s -> %s (getTime=%lld onYear=%d onPeriod=%d sort=%d)",
+                g_allCharId[i], sid, gt, yr, pd, sort);
+            ++sampleLogged;
+        }
         if ((i % 200) == 0) Log("[skin] 一键进度 %d/%d（已定 %d）", (int)i, (int)total, got);
     }
     SkinHashRebuild();
@@ -3298,6 +4008,7 @@ static const char  *AcThemeId(int i);
 static const char  *AcThemeName(int i);
 static int          AcThemeOwned(int i);
 static const char  *AcThemeCur();
+static void         AcThemeSetCur(const char *id);
 static volatile LONG g_acThemeRefreshReq = 0;
 
 // 解锁卫戍协议的「主题」：PlayerDataModel.autochessPerm(+0x140) → skins(+0x40)
@@ -3460,6 +4171,7 @@ void ArkWebCmdAcSelect(const char *id)
 {
     if (!id || !id[0]) return;
     snprintf(g_acSelectId, sizeof(g_acSelectId), "%s", id);
+    AcThemeSetCur(id);
     InterlockedExchange(&g_acSelectReq, 1);
 }
 
@@ -3571,6 +4283,21 @@ static void *DetourGetEffective(void *id)
         ++s_n;
         LogIlsStr("[ac] GetEffectiveSkinId 入参", (Il2CppString *)id);
         LogIlsStr("[ac]   -> 返回", (Il2CppString *)r);
+    }
+    if (Plausible(id) && Plausible(r))
+    {
+        char inBuf[64] = { 0 }, outBuf[64] = { 0 };
+        CsToUtf8((Il2CppString *)id, inBuf, sizeof(inBuf));
+        CsToUtf8((Il2CppString *)r, outBuf, sizeof(outBuf));
+        if (inBuf[0] && strcmp(inBuf, outBuf) != 0)
+        {
+            static int s_fb = 0;
+            if (s_fb < 8)
+            {
+                ++s_fb;
+                Log("[ac] GetEffectiveSkinId 回退：%s -> %s", inBuf, outBuf[0] ? outBuf : "(空)");
+            }
+        }
     }
     return r;
 }
@@ -4015,7 +4742,7 @@ static Il2CppString *DetourGetSkinTrapId(void *self, int playerIndex)
 {
     typedef Il2CppString *(*Fn)(void *, int);
     Fn orig = (Fn)g_origGetSkinTrapId;
-    if (g_acThemeWantTrapStr && g_acThemeWantTrap[0] && !AcThemeIsOff())
+    if (AcThemeEnabled() && !AcThemeIsOff() && g_acThemeWantTrapStr && g_acThemeWantTrap[0])
     {
         static int s_n = 0;
         if (s_n < 8) { ++s_n; Log("[ac] 主题陷阱覆盖 -> %s (pi=%d)", g_acThemeWantTrap, playerIndex); }
@@ -4070,11 +4797,8 @@ static int AcThemeEnabled()
 
 static void *g_origGetBattleSkinId = nullptr;
 static void *g_origGetViewSkinId = nullptr;
+static bool AcSkinIdValid(Il2CppString *sid);
 
-// ★ GetBattleSkinId 只观察、不再改返回值。
-//   2026-12-03 闪退教训：这个 id 不只用来画主题，还被界面拿去查皮肤数据/图标/语音，
-//   返回一个「本账号没有的主题 id」会让后续查找落空并在游戏侧解引用 → 0xc0000005。
-//   真正决定屏幕画哪套的是 viewSkinId（下面那个），这里保持原值。
 static Il2CppString *DetourGetBattleSkinId(int playerIdx, void *pdm, int selfIdx)
 {
     typedef Il2CppString *(*Fn)(int, void *, int);
@@ -4086,6 +4810,20 @@ static Il2CppString *DetourGetBattleSkinId(int playerIdx, void *pdm, int selfIdx
         ++s_n;
         Log("[ac] GetBattleSkinId pi=%d self=%d", playerIdx, selfIdx);
         LogIlsStr("[ac]   -> 原值", real);
+    }
+    if (AcThemeEnabled() && !AcThemeIsOff() && playerIdx == selfIdx)
+    {
+        Il2CppString *want = g_acThemeBattleStr ? g_acThemeBattleStr : g_acThemeWantStr;
+        if (AcSkinIdValid(want))
+        {
+            static int s_ov = 0;
+            if (s_ov < 8)
+            {
+                ++s_ov;
+                LogIlsStr("[ac] GetBattleSkinId 覆盖为", want);
+            }
+            return want;
+        }
     }
     return real;
 }
@@ -4179,6 +4917,75 @@ static void AcThemeOpenWriteWindow()
 
 static volatile LONG g_acThemeSwitchReq = 0;   // 局内切换请求（Worker 登记，游戏线程执行）
 
+static void *g_acEmotionalMgr = nullptr;
+static void *g_origGetEmotionalChess = nullptr;
+static MethodInfo *g_mEmFinishAll = nullptr;
+static MethodInfo *g_mEmReqPrepare = nullptr;
+static MethodInfo *g_mEmReqBattle = nullptr;
+
+static void *DetourGetEmotionalChess(void *self, int playerIndex)
+{
+    typedef void *(*Fn)(void *, int);
+    if (Plausible(self)) g_acEmotionalMgr = self;
+    Fn o = (Fn)g_origGetEmotionalChess;
+    void *r = o ? o(self, playerIndex) : nullptr;
+    static int s_n = 0;
+    if (s_n < 8) { ++s_n; Log("[ac] _GetEmotionalChess(pi=%d) -> %p (mgr=%p)", playerIndex, r, self); }
+    return r;
+}
+
+static void AcThemeRefreshEmotionalNow()
+{
+    if (!AcObjReadable(g_acEmotionalMgr)) return;
+    MethodInfo *mc = AcCenterInstMethod();
+    void *center = mc ? ir::Invoke(mc, nullptr, nullptr) : nullptr;
+    if (!Plausible(center)) return;
+
+    if (g_mEmFinishAll) ir::Invoke(g_mEmFinishAll, g_acEmotionalMgr, nullptr);
+    void *dict = *(void **)((const char *)g_acEmotionalMgr + 0x10);
+    if (Plausible(dict))
+    {
+        MethodInfo *miClear = ir::ClassMethod(*(Il2CppClass **)dict, "Clear", 0);
+        if (miClear) ir::Invoke(miClear, dict, nullptr);
+    }
+
+    static Il2CppClass *kGs = nullptr;
+    static MethodInfo *mGsInst = nullptr;
+    static MethodInfo *mInSelf = nullptr;
+    static MethodInfo *mInBoss = nullptr;
+    static MethodInfo *mInPrep = nullptr;
+    static MethodInfo *mInSpPrep = nullptr;
+    static MethodInfo *mInMainPrep = nullptr;
+    if (!kGs)
+    {
+        kGs = FindClassEx("Torappu.Battle.AutoChess.AutoChessGameStatus",
+                          "Torappu.Battle.AutoChess", "AutoChessGameStatus");
+        if (kGs)
+        {
+            mGsInst = FindMethodEx(kGs, "get_instanceOrNull", 0);
+            mInSelf = FindMethodEx(kGs, "get_inSelfBattleState", 0);
+            mInBoss = FindMethodEx(kGs, "get_inBossBattleState", 0);
+            mInPrep = FindMethodEx(kGs, "get_inPrepareState", 0);
+            mInSpPrep = FindMethodEx(kGs, "get_inSpPrepareState", 0);
+            mInMainPrep = FindMethodEx(kGs, "get_inMainPrepareState", 0);
+        }
+    }
+    void *gs = mGsInst ? ir::Invoke(mGsInst, nullptr, nullptr) : nullptr;
+    if (!Plausible(gs)) return;
+
+    const bool battle = (mInSelf && UnboxBool(ir::Invoke(mInSelf, gs, nullptr))) ||
+                        (mInBoss && UnboxBool(ir::Invoke(mInBoss, gs, nullptr)));
+    const bool prep = !battle &&
+                      ((mInPrep && UnboxBool(ir::Invoke(mInPrep, gs, nullptr))) ||
+                       (mInSpPrep && UnboxBool(ir::Invoke(mInSpPrep, gs, nullptr))) ||
+                       (mInMainPrep && UnboxBool(ir::Invoke(mInMainPrep, gs, nullptr))));
+    if (battle && g_mEmReqBattle)
+        ir::Invoke(g_mEmReqBattle, g_acEmotionalMgr, nullptr);
+    else if (prep && g_mEmReqPrepare)
+        ir::Invoke(g_mEmReqPrepare, g_acEmotionalMgr, nullptr);
+    Log("[ac] 局内切换：已刷新地图互动装置 (battle=%d prep=%d)", battle ? 1 : 0, prep ? 1 : 0);
+}
+
 // 游戏线程执行：把本场锁定值改成用户选择，改视图模型 viewSkinId，再让控制器重读一次。
 static void AcThemeApplySwitchNow()
 {
@@ -4212,6 +5019,7 @@ static void AcThemeApplySwitchNow()
         Log("[ac] 局内切换：控制器不新鲜（%lu ms 未刷新），留到下一场生效",
             (unsigned long)(now - g_battleUiTick));
     }
+    AcThemeRefreshEmotionalNow();
 }
 
 static void AcThemeTick()
@@ -4239,7 +5047,30 @@ static bool DetourIsSkinVisible(void *skinData)
         if (s_n < 5) { ++s_n; Log("[ac] IsSkinVisible(null) -> false（已挡掉一次崩溃）"); }
         return false;
     }
-    return o ? o(skinData) : false;
+    const bool real = o ? o(skinData) : false;
+    if (real) return true;
+    if (AcThemeEnabled() && !AcThemeIsOff())
+    {
+        Il2CppString *sid = *(Il2CppString **)((const char *)skinData + 0x10);
+        if (Plausible(sid))
+        {
+            char buf[64] = { 0 };
+            CsToUtf8(sid, buf, sizeof(buf));
+            if (buf[0] &&
+                ((g_acThemeBattleId[0] && strcmp(buf, g_acThemeBattleId) == 0) ||
+                 (g_acThemeWant[0] && strcmp(buf, g_acThemeWant) == 0)))
+            {
+                static int s_ov = 0;
+                if (s_ov < 8)
+                {
+                    ++s_ov;
+                    Log("[ac] IsSkinVisible(%s) 原=false -> 覆盖为 true（已下架/未拥有主题放行）", buf);
+                }
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 // 观察 GetSkinData(string)：返回 null 时把 id / 是否在我们的实时表里 / 字典规模都打出来。
@@ -4292,7 +5123,14 @@ static void *DetourGetSkinData(void *skinId)
     return r;
 }
 
-// 选中的主题落盘（actheme_sel.txt）：下次进游戏仍然用这套，不依赖账号存档。
+static bool AcSkinIdValid(Il2CppString *sid)
+{
+    if (!Plausible(sid)) return false;
+    typedef void *(*Fn)(void *);
+    Fn gsd = (Fn)g_origGetSkinData;
+    if (!gsd) return true;
+    return Plausible(gsd((void *)sid));
+}
 static void AcThemeSaveSelect()
 {
     // 和所有其它设置一样，写进 arktools.ini 的 [Theme] 段
@@ -4445,7 +5283,12 @@ static int AcThemeOwned(int i)
 {
     return (i >= 0 && i < (int)g_acThemeN) ? (int)g_acTheme[i].own : 0;
 }
-static const char *AcThemeCur() { return g_acThemeCur; }
+static const char *AcThemeCur() { return g_acThemeCur[0] ? g_acThemeCur : g_acThemeWant; }
+static void AcThemeSetCur(const char *id)
+{
+    if (!id) return;
+    snprintf(g_acThemeCur, sizeof(g_acThemeCur), "%s", id);
+}
 
 static int AcThemeCollect()
 {
@@ -4481,8 +5324,15 @@ static int AcThemeCollect()
     MethodInfo *miHas = Plausible(ownDict)
                             ? ir::ClassMethod(*(Il2CppClass **)ownDict, "ContainsKey", 1)
                             : nullptr;
-    g_acThemeCur[0] = 0;
-    if (Plausible(perm)) CsToUtf8(*(Il2CppString **)((const char *)perm + 0x38), g_acThemeCur, sizeof(g_acThemeCur));
+    if (g_acThemeWant[0])
+    {
+        snprintf(g_acThemeCur, sizeof(g_acThemeCur), "%s", g_acThemeWant);
+    }
+    else
+    {
+        g_acThemeCur[0] = 0;
+        if (Plausible(perm)) CsToUtf8(*(Il2CppString **)((const char *)perm + 0x38), g_acThemeCur, sizeof(g_acThemeCur));
+    }
 
     Il2CppClass *dc = *(Il2CppClass **)dict;
     FieldInfo *fe = api.il2cpp_class_get_field_from_name ? api.il2cpp_class_get_field_from_name(dc, "_entries") : nullptr;
@@ -4553,7 +5403,7 @@ static void AcThemeSaveFile()
     if (!f) return;
     const int n = (int)g_acThemeN;
     for (int i = 0; i < n; ++i)
-        fprintf(f, "%s\t%s\n", g_acTheme[i].id, g_acTheme[i].name);
+        fprintf(f, "%s\t%s\t%s\n", g_acTheme[i].id, g_acTheme[i].name, g_acTheme[i].trapId);
     fclose(f);
 }
 
@@ -4564,7 +5414,7 @@ static void AcThemeLoadFile()
     if (!ArkPathA(path, MAX_PATH, "acthemes.tsv") || !path[0]) return;
     FILE *f = fopen(path, "rt");
     if (!f) return;
-    char line[200];
+    char line[256];
     int n = 0;
     while (fgets(line, sizeof(line), f) && n < AC_THEME_MAX)
     {
@@ -4577,6 +5427,12 @@ static void AcThemeLoadFile()
         AcThemeRow *r = &g_acTheme[n];
         memset(r, 0, sizeof(*r));
         snprintf(r->id, sizeof(r->id), "%s", line);
+        char *tab2 = strchr(tab + 1, '\t');
+        if (tab2)
+        {
+            *tab2 = 0;
+            snprintf(r->trapId, sizeof(r->trapId), "%s", tab2 + 1);
+        }
         snprintf(r->name, sizeof(r->name), "%s", tab + 1);
         r->own = 0;
         ++n;
@@ -7403,6 +8259,151 @@ static void DetourPreprocessTalents(void *self, void *talentsData, void *traitDa
     orig(self, talentsData, traitData, talentMapRef, blackboard);
 }
 
+static unsigned char DetourUiUpdateTalent(void *self, void *data, void *queries,
+                                          unsigned char isToken, int level, int phase,
+                                          int potential, void *mi)
+{
+    typedef unsigned char (*Fn)(void *, void *, void *, unsigned char, int, int, int, void *);
+    Fn orig = (Fn)g_origUiUpdateTalent;
+    unsigned char shown = orig ? orig(self, data, queries, isToken, level, phase, potential, mi) : 0;
+
+    if (!g_copyTalent || g_talentRuleN <= 0 || isToken || !AcObjReadable(self) || !AcObjReadable(data))
+        return shown;
+    if (!g_mTalentPairUpdate || !g_mCompGetGo || !g_mGoSetActive)
+        return shown;
+
+    void *list = *(void **)((const char *)self + g_offUiTalentList);
+    if (!AcObjReadable(list)) return shown;
+
+    Il2CppApi &api = ir::Api();
+    Il2CppClass *kList = *(Il2CppClass **)list;
+    FieldInfo *fi = api.il2cpp_class_get_field_from_name ? api.il2cpp_class_get_field_from_name(kList, "_items") : nullptr;
+    FieldInfo *fs = api.il2cpp_class_get_field_from_name ? api.il2cpp_class_get_field_from_name(kList, "_size") : nullptr;
+    MethodInfo *mListAdd = FindNonGenericMethod(kList, "Add", 1);
+    if (!fi || !fs || !api.il2cpp_field_get_offset) return shown;
+    const size_t offItems = api.il2cpp_field_get_offset(fi);
+    const size_t offSize  = api.il2cpp_field_get_offset(fs);
+
+    char seenKeys[6][96];
+    int  added = 0;
+    int  scanIdx = 0;
+    const LONG rn = g_talentRuleN;
+
+    for (LONG ri = 0; ri < rn && ri < TALENT_RULE_MAX && added < 6; ++ri)
+    {
+        const TalentRule &rule = g_talentRules[ri];
+        if (!rule.enabled || !rule.targetId[0] || !rule.srcId[0]) continue;
+        void *tcd = nullptr;
+        if (!LookupCharData(rule.targetId, &tcd) || tcd != data) continue;
+
+        CharTalentInfo infos[8];
+        const int tn = CollectCharTalents(rule.srcId, infos, 8, nullptr, nullptr, 0, nullptr, 0);
+        for (int ti = 0; ti < tn && added < 6; ++ti)
+        {
+            if (rule.talentIdx >= 0 && infos[ti].idx != rule.talentIdx) continue;
+            if (!infos[ti].name[0]) continue;
+
+            char ukey[96];
+            snprintf(ukey, sizeof(ukey), "%s|%s|%d", rule.srcId, infos[ti].prefabKey, infos[ti].idx);
+            bool dup = false;
+            for (int si = 0; si < added; ++si)
+                if (strcmp(seenKeys[si], ukey) == 0) { dup = true; break; }
+            if (dup) continue;
+
+            // 查找现有 m_talentTextPair 中未激活的槽位，否则从 _talentTextPair 预制体克隆并加入 m_talentTextPair
+            void *pair = nullptr;
+            void *arr = *(void **)((const char *)list + offItems);
+            const int32_t sz = *(const int32_t *)((const char *)list + offSize);
+            if (AcObjReadable(arr) && g_mGoGetActiveSelf)
+            {
+                void **items = (void **)((const char *)arr + 0x20);
+                for (; scanIdx < sz; ++scanIdx)
+                {
+                    void *cand = items[scanIdx];
+                    if (!AcObjReadable(cand)) continue;
+                    Il2CppObject *go = ir::Invoke(g_mCompGetGo, cand, nullptr);
+                    if (!AcObjReadable(go)) continue;
+                    Il2CppObject *actR = ir::Invoke(g_mGoGetActiveSelf, go, nullptr);
+                    if (actR && !UnboxBool(actR))
+                    {
+                        pair = cand;
+                        ++scanIdx;
+                        break;
+                    }
+                }
+            }
+            if (!pair && g_mObjInst2 && g_mCompGetTf && g_mGoGetComp && g_tTalentPair && mListAdd)
+            {
+                void *prefabPair = *(void **)((const char *)self + g_offUiTalentPrefab);
+                void *layoutGrp  = *(void **)((const char *)self + g_offUiTalentLayout);
+                if (AcObjReadable(prefabPair) && AcObjReadable(layoutGrp))
+                {
+                    Il2CppObject *prefabGo = ir::Invoke(g_mCompGetGo, prefabPair, nullptr);
+                    Il2CppObject *layoutTf = ir::Invoke(g_mCompGetTf, layoutGrp, nullptr);
+                    if (AcObjReadable(prefabGo) && AcObjReadable(layoutTf))
+                    {
+                        void *ia[2] = { prefabGo, layoutTf };
+                        Il2CppObject *clonedGo = ir::Invoke(g_mObjInst2, nullptr, ia);
+                        if (AcObjReadable(clonedGo))
+                        {
+                            void *ga[1] = { g_tTalentPair };
+                            Il2CppObject *comp = ir::Invoke(g_mGoGetComp, clonedGo, ga);
+                            if (AcObjReadable(comp))
+                            {
+                                pair = comp;
+                                void *la[1] = { pair };
+                                ir::Invoke(mListAdd, list, la);
+                                scanIdx = *(const int32_t *)((const char *)list + offSize);
+                            }
+                        }
+                    }
+                }
+            }
+            if (!AcObjReadable(pair)) continue;
+
+            Il2CppObject *pairGo = ir::Invoke(g_mCompGetGo, pair, nullptr);
+            if (AcObjReadable(pairGo))
+            {
+                unsigned char act = 1;
+                void *sa[1] = { &act };
+                ir::Invoke(g_mGoSetActive, pairGo, sa);
+            }
+
+            char title[96];
+            snprintf(title, sizeof(title), "[复制] %s", infos[ti].name);
+            Il2CppString *titleStr = NewStr(title);
+            Il2CppString *descStr = nullptr;
+            if (AcObjReadable(infos[ti].talentData))
+            {
+                Il2CppString *rawDesc = nullptr;
+                if (g_mTalentGetDesc)
+                    rawDesc = (Il2CppString *)ir::Invoke(g_mTalentGetDesc, infos[ti].talentData, nullptr);
+                if (!AcObjReadable(rawDesc))
+                    rawDesc = *(Il2CppString **)((const char *)infos[ti].talentData + 0x30);
+                if (AcObjReadable(rawDesc) && g_mFormatRichText)
+                {
+                    void *fa[1] = { rawDesc };
+                    Il2CppObject *fmt = ir::Invoke(g_mFormatRichText, nullptr, fa);
+                    if (AcObjReadable(fmt)) descStr = (Il2CppString *)fmt;
+                }
+                if (!AcObjReadable(descStr) && AcObjReadable(rawDesc)) descStr = rawDesc;
+            }
+            if (!AcObjReadable(descStr))
+                descStr = NewStr(infos[ti].desc[0] ? infos[ti].desc : "");
+
+            if (titleStr)
+            {
+                void *ua[2] = { titleStr, descStr };
+                ir::Invoke(g_mTalentPairUpdate, pair, ua);
+                snprintf(seenKeys[added], sizeof(seenKeys[added]), "%s", ukey);
+                ++added;
+            }
+        }
+    }
+
+    return (shown || added > 0) ? 1 : 0;
+}
+
 static void *DetourGetSkillData(void *skillId, int lvl, int spec)
 {
     typedef void *(*Fn)(void *, int, int);
@@ -8174,27 +9175,98 @@ static void DoEnemySpawnPoll()
 
     void *tile = g_pendingTile;
     Il2CppString *ks = NewStr(g_pendingKey);
+    {
+        Il2CppClass *kSched = *(Il2CppClass **)sched;
+        FieldInfo *fMap = ArkReflectFindField(kSched, "m_enemyMap", nullptr);
+        size_t offMap = (fMap && api.il2cpp_field_get_offset) ? api.il2cpp_field_get_offset(fMap) : 0xA8;
+        void *dict = *(void **)((const char *)sched + offMap);
+        if (Plausible(dict) && ks)
+        {
+            Il2CppClass *kDict = *(Il2CppClass **)dict;
+            MethodInfo *mHas = FindMethodEx(kDict, "ContainsKey", 1);
+            bool has = false;
+            if (mHas)
+            {
+                void *ha[1] = { ks };
+                Il2CppObject *hr = ir::Invoke(mHas, dict, ha);
+                if (hr && UnboxBool(hr)) has = true;
+            }
+            if (!has && g_enemyDbCls)
+            {
+                void *db = ReadSingleton(g_enemyDbCls);
+                MethodInfo *mTry = FindMethodEx(g_enemyDbCls, "TryGet", 3);
+                void *ed = nullptr;
+                for (int lvl = 0; lvl <= 5 && !Plausible(ed) && db && mTry; ++lvl)
+                {
+                    int L = lvl;
+                    void *outv = nullptr;
+                    void *ta[3] = { ks, &L, &outv };
+                    Il2CppObject *r = ir::Invoke(mTry, db, ta);
+                    if (r && UnboxBool(r) && Plausible(outv)) ed = outv;
+                }
+                if (Plausible(ed))
+                {
+                    struct EnemyItemVal { void *data; void *handbook; float delayToBorn; int pad; };
+                    EnemyItemVal val = { ed, nullptr, 0.0f, 0 };
+                    MethodInfo *mSet = FindMethodEx(kDict, "set_Item", 2);
+                    if (!mSet) mSet = FindMethodEx(kDict, "Add", 2);
+                    if (mSet)
+                    {
+                        void *ma[2] = { ks, &val };
+                        ir::Invoke(mSet, dict, ma);
+                        Log("[enemy] 跨关注册 %s -> ed=%p", g_pendingKey, ed);
+                    }
+                }
+            }
+        }
+    }
+    void *mapb = FieldPtr(bc, g_offMap);
+    (void)tile;
+    Il2CppObject *route = nullptr;
+    if (Plausible(mapb))
+    {
+        FieldInfo *fr = ArkReflectFindField(*(Il2CppClass **)mapb, "m_routes", nullptr);
+        size_t offR = (fr && api.il2cpp_field_get_offset) ? api.il2cpp_field_get_offset(fr) : 0x70;
+        void *rArr = *(void **)((const char *)mapb + offR);
+        if (Plausible(rArr) && *(const int *)((const char *)rArr + 0x18) > 0)
+        {
+            void *r0 = ((void **)((const char *)rArr + 0x20))[0];
+            if (Plausible(r0)) route = (Il2CppObject *)r0;
+        }
+    }
+    if (!route)
+    {
+        g_pendingActive = 0;
+        Log("[enemy] %s 无法生成有效路径 @ (%d,%d)", g_pendingKey, g_req.row, g_req.col);
+        snprintf(g_msg, sizeof(g_msg), "无法生成有效路径");
+        return;
+    }
     int dontBlockWave = 1, unharmful = 0, alwaysKilled = 0, isSummon = 1, managed = 1, noBornTween = 1;
-    void *sa[8] = { ks, nullptr, &dontBlockWave, &unharmful, &alwaysKilled, &isSummon, &managed, &noBornTween };
-    void *e = ir::Invoke(ir::ClassMethod(*(Il2CppClass **)sched, "SpawnEnemyWithRoute", 8), sched, sa);
+    void *sa[8] = { ks, route, &dontBlockWave, &unharmful, &alwaysKilled, &isSummon, &managed, &noBornTween };
+    void *e = ir::Invoke(FindNonGenericMethod(*(Il2CppClass **)sched, "SpawnEnemyWithRoute", 8), sched, sa);
     g_pendingActive = 0;
     if (!e) { Log("[enemy] %s 加载后仍 spawn 失败", g_pendingKey); snprintf(g_msg, sizeof(g_msg), "%s spawn 失败", g_pendingKey); return; }
     Log("[enemy] 已召唤 %s -> %p", g_pendingKey, e);
 
-    if (g_mMapCenter && api.il2cpp_object_unbox)
     {
-        void *mapb = FieldPtr(bc, g_offMap);
-        void *t1[1] = { tile };
-        Il2CppObject *v3 = ir::Invoke(g_mMapCenter, mapb, t1);
-        if (v3)
+        struct { int row, col; } gp = { g_req.row, g_req.col };
+        MethodInfo *mSetGp = FindNonGenericMethod(*(Il2CppClass **)e, "SetPosition", 1, "GridPosition");
+        if (mSetGp) { void *pa[1] = { &gp }; ir::Invoke(mSetGp, e, pa); }
+        if (Plausible(mapb) && api.il2cpp_object_unbox)
         {
-            MethodInfo *mSetPos = ir::ClassMethod(*(Il2CppClass **)e, "ForceSetPositionByWorldCoords", 1);
-            if (mSetPos)
+            MethodInfo *mTryW = FindMethodEx(*(Il2CppClass **)mapb, "TryGetWorldPositionByGridPosition", 2);
+            struct { float x, y, z; } v3 = { 0.0f, 0.0f, 0.0f };
+            void *wa[2] = { &gp, &v3 };
+            Il2CppObject *wr = mTryW ? ir::Invoke(mTryW, mapb, wa) : nullptr;
+            MethodInfo *mSetPos = FindMethodEx(*(Il2CppClass **)e, "ForceSetPositionByWorldCoords", 1);
+            if (wr && UnboxBool(wr) && mSetPos)
             {
-                void *ua[1] = { api.il2cpp_object_unbox(v3) };
+                struct { float x, y; } v2 = { v3.x, v3.y };
+                void *ua[1] = { &v2 };
                 ir::Invoke(mSetPos, e, ua);
             }
         }
+        if (mSetGp) { void *pa[1] = { &gp }; ir::Invoke(mSetGp, e, pa); }
     }
     snprintf(g_msg, sizeof(g_msg), "已召唤 %s", g_pendingKey);
 }
@@ -8263,6 +9335,8 @@ void ArkDeployReady()
         if (f && ir::Api().il2cpp_field_get_offset) g_offCharTalents = ir::Api().il2cpp_field_get_offset(f);
         f = ArkReflectFindField(cdCls, "displayTokenDict", &own);
         if (f && ir::Api().il2cpp_field_get_offset) g_offCharDispTokens = ir::Api().il2cpp_field_get_offset(f);
+        f = ArkReflectFindField(cdCls, "phases", &own);
+        if (f && ir::Api().il2cpp_field_get_offset) g_offCharPhases = ir::Api().il2cpp_field_get_offset(f);
     }
 
     // ---- 换肤：SkinDB 单例 + 三个字段偏移 + GatherSkin 观测钩子
@@ -8476,14 +9550,36 @@ void ArkDeployReady()
             g_origPdUpdateData, (void *)kpdm2, fn);
     }
     // 主题陷阱（皮肤 trapId）—— 卫戍里那枚特殊棋子
-    if (!g_origGetSkinTrapId)
+    if (!g_origGetSkinTrapId || !g_origGetEmotionalChess)
     {
         Il2CppClass *kem = FindClassEx("Torappu.Battle.AutoChess.AutoChessEmotionalManager",
                                        "Torappu.Battle.AutoChess", "AutoChessEmotionalManager");
-        MethodInfo *mt = kem ? FindMethodEx(kem, "_GetPlayerSkinTrapId", 1) : nullptr;
-        void *ft = mt ? *(void **)mt : nullptr;
-        if (ft) g_origGetSkinTrapId = il2cpp::hook::Detour(ft, (void *)DetourGetSkinTrapId);
-        Log("[ac] 主题陷阱钩子 = %p (class=%p fn=%p)", g_origGetSkinTrapId, (void *)kem, ft);
+        if (!g_origGetSkinTrapId)
+        {
+            MethodInfo *mt = kem ? FindMethodEx(kem, "_GetPlayerSkinTrapId", 1) : nullptr;
+            void *ft = mt ? *(void **)mt : nullptr;
+            if (ft) g_origGetSkinTrapId = il2cpp::hook::Detour(ft, (void *)DetourGetSkinTrapId);
+            Log("[ac] 主题陷阱钩子 = %p (class=%p fn=%p)", g_origGetSkinTrapId, (void *)kem, ft);
+        }
+        if (kem)
+        {
+            if (!g_mEmFinishAll) g_mEmFinishAll = FindMethodEx(kem, "_FinishAllEmotionalChess", 0);
+            if (!g_mEmReqPrepare) g_mEmReqPrepare = FindMethodEx(kem, "_ReqEmotionalChessInPrepare", 0);
+            if (!g_mEmReqBattle) g_mEmReqBattle = FindMethodEx(kem, "_ReqEmotionalChessInBattle", 0);
+        }
+        if (!g_origGetEmotionalChess)
+        {
+            MethodInfo *me = kem ? FindMethodEx(kem, "_GetEmotionalChess", 1) : nullptr;
+            void *fe = me ? *(void **)me : nullptr;
+            if (!fe)
+            {
+                HMODULE ga = GetModuleHandleA("GameAssembly.dll");
+                if (ga) fe = (void *)((char *)ga + 0xBFE5E0);
+            }
+            if (fe) g_origGetEmotionalChess = il2cpp::hook::Detour(fe, (void *)DetourGetEmotionalChess);
+            Log("[ac] 主题互动装置钩子 _GetEmotionalChess = %p (class=%p fn=%p)",
+                g_origGetEmotionalChess, (void *)kem, fe);
+        }
     }
     // 主题样式加载器（真正画出来的那一步）
     if (!g_origStyleLoad)
@@ -8860,8 +9956,6 @@ void ArkDeployReady()
     }
     Il2CppClass *dcCls = FindClassEx("Torappu.DataConvertUtil", "Torappu", "DataConvertUtil");
     if (dcCls) g_mSkillData = ir::ClassMethod(dcCls, "GetSkillData", 3);
-    Il2CppClass *cuCls = FindClassEx("Torappu.CharacterUtil", "Torappu", "CharacterUtil");
-    if (cuCls) g_mGetName = ir::ClassMethod(cuCls, "GetCharName", 1);
 
     g_charCls = FindClassEx("Torappu.Battle.Character", "Torappu.Battle", "Character");
     if (g_charCls)
@@ -8887,8 +9981,8 @@ void ArkDeployReady()
     if (rmCls)
     {
         g_mResLoad = FindNonGenericMethod(rmCls, "Load", 1, "String");
-        g_mLoadAsync = ir::ClassMethod(rmCls, "LoadAsync", 1);
-        g_mLoadAsyncCb = ir::ClassMethod(rmCls, "LoadAsync", 2);
+        g_mLoadAsync = FindNonGenericMethod(rmCls, "LoadAsync", 1, "String");
+        g_mLoadAsyncCb = FindNonGenericMethod(rmCls, "LoadAsync", 2, "String");
         g_mCheckExists = ir::ClassMethod(rmCls, "CheckExists", 1);
         // ★ 探针：看 UI（小卡片）到底请求了哪个立绘资源路径
         if (!g_origLoadAsyncCb && g_mLoadAsyncCb)
@@ -9001,7 +10095,30 @@ void ArkDeployReady()
             }
         }
         g_kTalentData = FindClassEx("Torappu.TalentData", "Torappu", "TalentData");
-        if (g_kTalentData) g_mTalentDup = FindNonGenericMethod(g_kTalentData, "Duplicate", 0);
+        if (g_kTalentData)
+        {
+            g_mTalentDup     = FindNonGenericMethod(g_kTalentData, "Duplicate", 0);
+            g_mTalentGetDesc = FindNonGenericMethod(g_kTalentData, "GetDescription", 0);
+        }
+        Il2CppClass *kFmt = FindClassEx("Torappu.FormatUtil", "Torappu", "FormatUtil");
+        if (kFmt) g_mFormatRichText = FindNonGenericMethod(kFmt, "FormatRichTextFromData", 1, "String");
+
+        Il2CppClass *kTp = FindClassEx("Torappu.Battle.UI.UICharacterTalentPair", "Torappu.Battle.UI", "UICharacterTalentPair");
+        if (kTp)
+        {
+            g_mTalentPairUpdate = FindNonGenericMethod(kTp, "UpdateLayout", 2);
+            if (!g_tTalentPair && api.il2cpp_class_get_type && api.il2cpp_type_get_object)
+            {
+                Il2CppType *ty = api.il2cpp_class_get_type(kTp);
+                Il2CppObject *to = ty ? api.il2cpp_type_get_object(ty) : nullptr;
+                if (to)
+                {
+                    if (g_tTalentPairPin && ArkGcUnpin) ArkGcUnpin(g_tTalentPairPin);
+                    if (ArkGcPin) g_tTalentPairPin = ArkGcPin(to);
+                    g_tTalentPair = to;
+                }
+            }
+        }
 
         Il2CppImage *coreImg = ir::Image("UnityEngine.CoreModule.dll");
         Il2CppClass *kUObj = coreImg ? ir::ClassFromNS(coreImg, "UnityEngine", "Object") : FindClassEx("UnityEngine.Object", "UnityEngine", "Object");
@@ -9025,6 +10142,26 @@ void ArkDeployReady()
             g_mGoGetTf = FindNonGenericMethod(kUGo, "get_transform", 0);
             g_mGoGetInChildren2 = FindNonGenericMethod(kUGo, "GetComponentsInChildren", 2, "Type");
             g_mGoSetActive = FindNonGenericMethod(kUGo, "SetActive", 1);
+            g_mGoGetActiveSelf = FindNonGenericMethod(kUGo, "get_activeSelf", 0);
+        }
+        Il2CppClass *kUiTab = FindClassEx("Torappu.Battle.UI.UICharacterInfoTabGroupSubPanel",
+                                          "Torappu.Battle.UI", "UICharacterInfoTabGroupSubPanel");
+        if (kUiTab)
+        {
+            FieldInfo *ftp = ArkReflectFindField(kUiTab, "_talentTextPair", nullptr);
+            if (ftp && api.il2cpp_field_get_offset) g_offUiTalentPrefab = api.il2cpp_field_get_offset(ftp);
+            FieldInfo *flg = ArkReflectFindField(kUiTab, "_talentLayoutGroup", nullptr);
+            if (flg && api.il2cpp_field_get_offset) g_offUiTalentLayout = api.il2cpp_field_get_offset(flg);
+            FieldInfo *fml = ArkReflectFindField(kUiTab, "m_talentTextPair", nullptr);
+            if (fml && api.il2cpp_field_get_offset) g_offUiTalentList = api.il2cpp_field_get_offset(fml);
+            if (!g_origUiUpdateTalent)
+            {
+                MethodInfo *mut = FindNonGenericMethod(kUiTab, "_UpdateTalent", 6);
+                void *fut = mut ? *(void **)mut : nullptr;
+                if (fut) g_origUiUpdateTalent = il2cpp::hook::Detour(fut, (void *)DetourUiUpdateTalent);
+            }
+            Log("[talent] UI天赋面板钩子 = %p (pairUpd=%p fmt=%p active=%p)",
+                g_origUiUpdateTalent, (void *)g_mTalentPairUpdate, (void *)g_mFormatRichText, (void *)g_mGoGetActiveSelf);
         }
         if (kUTf) g_mTfSetParent2 = FindNonGenericMethod(kUTf, "SetParent", 2, "Transform");
 
@@ -9115,6 +10252,77 @@ void ArkDeployReady()
         g_origSpawn7 = il2cpp::hook::HookMethod("Torappu.Battle.Deck", "SpawnCharacterOrToken", 7, (void *)DetourSpawn7);
         Log("[drag] spawn7 钩子 = %p", g_origSpawn7);
     }
+    // ---- 自定义攻击范围：RangeDB / RangeData / SkillData.Duplicate + 3 个战斗钩子
+    {
+        Il2CppApi &api = ir::Api();
+        g_rangeDbCls = FindClassEx("Torappu.RangeDB", "Torappu", "RangeDB");
+        if (g_rangeDbCls)
+        {
+            g_rangeDb = ReadSingleton(g_rangeDbCls);
+            FieldInfo *fm = ArkReflectFindField(g_rangeDbCls, "m_dataMap", nullptr);
+            if (fm && api.il2cpp_field_get_offset) g_offRangeDataMap = api.il2cpp_field_get_offset(fm);
+        }
+        g_kRangeData = FindClassEx("Torappu.RangeData", "Torappu", "RangeData");
+        if (g_kRangeData)
+        {
+            g_mRangeCtor = ir::ClassMethod(g_kRangeData, ".ctor", 0);
+            g_mRangeOnInit = ir::ClassMethod(g_kRangeData, "OnInit", 0);
+            FieldInfo *fid = ArkReflectFindField(g_kRangeData, "id", nullptr);
+            FieldInfo *fdir = ArkReflectFindField(g_kRangeData, "direction", nullptr);
+            FieldInfo *fgr = ArkReflectFindField(g_kRangeData, "grids", nullptr);
+            if (fid && api.il2cpp_field_get_offset) g_offRangeId = api.il2cpp_field_get_offset(fid);
+            if (fdir && api.il2cpp_field_get_offset) g_offRangeDir = api.il2cpp_field_get_offset(fdir);
+            if (fgr && api.il2cpp_field_get_offset) g_offRangeGrids = api.il2cpp_field_get_offset(fgr);
+        }
+        Il2CppClass *ksd = FindClassEx("Torappu.SkillData", "Torappu", "SkillData");
+        if (ksd)
+        {
+            g_mSkillDup = ir::ClassMethod(ksd, "Duplicate", 0);
+            FieldInfo *fsr = ArkReflectFindField(ksd, "rangeId", nullptr);
+            if (fsr && api.il2cpp_field_get_offset) g_offSkillRangeId = api.il2cpp_field_get_offset(fsr);
+        }
+        if (g_charCls)
+        {
+            if (!g_origCharDefaultRangeId)
+            {
+                MethodInfo *m = FindNonGenericMethod(g_charCls, "_GetDefaultRangeId", 1);
+                void *fn = m ? *(void **)m : nullptr;
+                if (!fn && g_rvaFallback)
+                {
+                    HMODULE ga = GetModuleHandleA("GameAssembly.dll");
+                    if (ga) fn = (void *)((char *)ga + 0xAC7130);
+                }
+                if (fn) g_origCharDefaultRangeId = il2cpp::hook::Detour(fn, (void *)DetourCharDefaultRangeId);
+            }
+            if (!g_origCharModeRangeId)
+            {
+                MethodInfo *m = FindNonGenericMethod(g_charCls, "GetModeRangeId", 2);
+                void *fn = m ? *(void **)m : nullptr;
+                if (!fn && g_rvaFallback)
+                {
+                    HMODULE ga = GetModuleHandleA("GameAssembly.dll");
+                    if (ga) fn = (void *)((char *)ga + 0xABB890);
+                }
+                if (fn) g_origCharModeRangeId = il2cpp::hook::Detour(fn, (void *)DetourCharModeRangeId);
+            }
+            if (!g_origCharAssignSkill)
+            {
+                MethodInfo *m = FindNonGenericMethod(g_charCls, "_AssignSkill", 3);
+                void *fn = m ? *(void **)m : nullptr;
+                if (!fn && g_rvaFallback)
+                {
+                    HMODULE ga = GetModuleHandleA("GameAssembly.dll");
+                    if (ga) fn = (void *)((char *)ga + 0xAC5290);
+                }
+                if (fn) g_origCharAssignSkill = il2cpp::hook::Detour(fn, (void *)DetourCharAssignSkill);
+            }
+        }
+        if (!g_rangeIniLoaded) RangeLoadIni();
+        Log("[range] 就绪 db=%p(+0x%zx) rd=%p ctor=%p init=%p dup=%p hooks=%p/%p/%p",
+            g_rangeDb, g_offRangeDataMap, (void *)g_kRangeData,
+            (void *)g_mRangeCtor, (void *)g_mRangeOnInit, (void *)g_mSkillDup,
+            g_origCharDefaultRangeId, g_origCharModeRangeId, g_origCharAssignSkill);
+    }
     // ★ 两个 wave hook 已摘除（2026-12-02 大版本更新后）。
     //
     //   症状：日志永远停在 "[wave] LoadGame 命中" 之后没有下文，游戏闪退。
@@ -9166,6 +10374,19 @@ void ArkDeployTick()
     }
     if (!g_skinIniLoaded) SkinLoadIni();
     if (!g_talentIniLoaded) TalentLoadIni();
+    if (!g_rangeIniLoaded) RangeLoadIni();
+    if (!g_rangeDb && g_rangeDbCls) g_rangeDb = ReadSingleton(g_rangeDbCls);
+    if (RangeEnsureDb() && g_charDb)
+    {
+        bool needSync = (InterlockedExchange(&g_rangeSyncPending, 0) != 0);
+        if (!needSync && g_rangeOn && g_rangeRuleN > 0)
+        {
+            const LONG rn = g_rangeRuleN;
+            for (LONG i = 0; i < rn && i < RANGE_RULE_MAX; ++i)
+                if (g_rangeRules[i].charId[0] && !g_rangeRules[i].applied) { needSync = true; break; }
+        }
+        if (needSync) RangeSyncAll(nullptr);
+    }
     if (g_talentRuleN > 0 && g_charDb)
     {
         const LONG rn = g_talentRuleN;
@@ -9202,6 +10423,7 @@ void ArkDeployPump()
         if (g_skinChar[0]) SkinClearOne(g_skinChar, true);
     }
     if (InterlockedExchange(&g_skinLatestReq, 0)) DoSkinLatestAll();
+    if (InterlockedExchange(&g_rangeDeckSyncReq, 0)) RangeSyncDeckOnMain();
     // ★ 主题补写必须在**这里**、不在 SkinWriteThrough 里面：
     //   那个函数开头就 `if (!g_skinOn || g_skinRuleN <= 0) return 0;`，
     //   没配换肤（或换肤关着）时整段都不执行 —— 主题就永远写不进去。
@@ -9693,7 +10915,7 @@ void ArkPanelDeploy()
 // ================================================================ web 控制台接口
 // 网页端跑在独立线程上，绝对不碰托管堆：命令只置标志位，结果由 Tick 序列化好再给它。
 // 需要返回数据的查询走「请求 → Tick 执行 → 服务器忙等」的小握手。
-enum { WEBJOB_NONE = 0, WEBJOB_SKINS = 1, WEBJOB_SKILLS = 2, WEBJOB_CHARS = 3, WEBJOB_CHAR_TALENTS = 4, WEBJOB_FILL_TALENT_RULE = 5 };
+enum { WEBJOB_NONE = 0, WEBJOB_SKINS = 1, WEBJOB_SKILLS = 2, WEBJOB_CHARS = 3, WEBJOB_CHAR_TALENTS = 4, WEBJOB_FILL_TALENT_RULE = 5, WEBJOB_RANGE_GET = 6, WEBJOB_RANGE_SYNC = 7 };
 static volatile LONG g_webJobKind = 0;
 static volatile LONG g_webJobState = 0;      // 1=待执行 0=空闲
 static char g_webJobArg[64] = { 0 };
@@ -9754,7 +10976,7 @@ int ArkWebEnemiesJson(char *out, int cap, const char *q)
     if (!out || cap < 256) return 0;
     int n = snprintf(out, cap, "{\"total\":%d,\"list\":[", (int)g_enemyCount);
     int shown = 0;
-    for (LONG i = 0; i < g_enemyCount && shown < 400 && n < cap - 300; ++i)
+    for (LONG i = 0; i < g_enemyCount && shown < ENEMY_MAX && n < cap - 300; ++i)
     {
         if (q && q[0] && !strstr(g_enemies[i].name, q) && !strstr(g_enemies[i].key, q)) continue;
         char nm[96], kk[96];
@@ -9763,6 +10985,21 @@ int ArkWebEnemiesJson(char *out, int cap, const char *q)
         n += snprintf(out + n, cap - n, "%s{\"name\":\"%s\",\"key\":\"%s\",\"in\":%d}",
                       shown ? "," : "", nm, kk, g_enemies[i].inStage);
         ++shown;
+    }
+    n += snprintf(out + n, cap - n, "],\"rangeOn\":%d,\"rangeRules\":[", g_rangeOn ? 1 : 0);
+    for (LONG i = 0; i < g_rangeRuleN && i < RANGE_RULE_MAX && n < cap - 400; ++i)
+    {
+        const CustomRangeRule &rr = g_rangeRules[i];
+        if (!rr.charId[0]) continue;
+        char cnm[128] = { 0 };
+        if (!rr.charName[0]) CharNameFromCache(rr.charId, cnm, sizeof(cnm));
+        char cidEsc[96], cnmEsc[128], mskEsc[80];
+        JsonEsc(cidEsc, sizeof(cidEsc), rr.charId);
+        JsonEsc(cnmEsc, sizeof(cnmEsc), rr.charName[0] ? rr.charName : (cnm[0] ? cnm : rr.charId));
+        JsonEsc(mskEsc, sizeof(mskEsc), rr.maskHex);
+        n += snprintf(out + n, cap - n,
+            "%s{\"char\":\"%s\",\"name\":\"%s\",\"overrideSkill\":%d,\"count\":%d,\"mask\":\"%s\"}",
+            i ? "," : "", cidEsc, cnmEsc, rr.overrideSkill ? 1 : 0, rr.gridCount, mskEsc);
     }
     n += snprintf(out + n, cap - n, "]}");
     return n;
@@ -9987,14 +11224,12 @@ static void WebRunPendingJob()
             char nm[96] = { 0 };
             if (g_allCharName[i][0])
                 snprintf(nm, sizeof(nm), "%s", g_allCharName[i]);
-            else if (g_mGetName)
+            else
             {
-                Il2CppString *cs = NewStr(g_allCharId[i]);
-                if (cs)
+                void *cd = nullptr;
+                if (LookupCharData(g_allCharId[i], &cd) && AcObjReadable(cd))
                 {
-                    void *a[1] = { cs };
-                    Il2CppObject *r = ir::Invoke(g_mGetName, nullptr, a);
-                    CsToUtf8((Il2CppString *)r, nm, sizeof(nm));
+                    CsToUtf8(*(Il2CppString **)((const char *)cd + 0x10), nm, sizeof(nm));
                     if (nm[0]) snprintf(g_allCharName[i], 64, "%s", nm);
                 }
             }
@@ -10044,6 +11279,61 @@ static void WebRunPendingJob()
         const int idx = atoi(g_webJobArg);
         if (idx >= 0 && idx < (int)g_talentRuleN)
             TalentFillRuleNames(g_talentRules[idx]);
+        snprintf(g_webJobOut, sizeof(g_webJobOut), "{\"ok\":1}");
+    }
+    else if (kind == WEBJOB_RANGE_GET)
+    {
+        ArkGuardSetAction("job.rangeget");
+        char cname[64] = { 0 };
+        RangeFillCharName(g_webJobArg, cname, sizeof(cname));
+
+        char origRangeId[48] = { 0 };
+        char origMask[60];
+        RangeMaskClear(origMask);
+        int origCount = 0;
+
+        void *cd = nullptr;
+        if (LookupCharData(g_webJobArg, &cd) && AcObjReadable(cd))
+        {
+            RangeBackupCharPhases(g_webJobArg, cd);
+            RangeOrigBackup *bk = RangeFindBackup(g_webJobArg);
+            if (bk && bk->topRangeId[0])
+            {
+                snprintf(origRangeId, sizeof(origRangeId), "%s", bk->topRangeId);
+                origCount = RangeReadGridsToMask(origRangeId, origMask);
+            }
+        }
+
+        const int ri = RangeFindRuleIdx(g_webJobArg);
+        char cidEsc[96], cnmEsc[128], oridEsc[96];
+        JsonEsc(cidEsc, sizeof(cidEsc), g_webJobArg);
+        JsonEsc(cnmEsc, sizeof(cnmEsc), cname[0] ? cname : g_webJobArg);
+        JsonEsc(oridEsc, sizeof(oridEsc), origRangeId);
+
+        if (ri >= 0)
+        {
+            const CustomRangeRule &r = g_rangeRules[ri];
+            snprintf(g_webJobOut, sizeof(g_webJobOut),
+                "{\"char\":\"%s\",\"name\":\"%s\",\"origRangeId\":\"%s\",\"origMask\":\"%s\",\"origCount\":%d,"
+                "\"hasCustom\":1,\"customMask\":\"%s\",\"customCount\":%d,\"overrideSkill\":%d}",
+                cidEsc, cnmEsc, oridEsc, origMask, origCount,
+                r.maskHex, r.gridCount, r.overrideSkill ? 1 : 0);
+        }
+        else
+        {
+            snprintf(g_webJobOut, sizeof(g_webJobOut),
+                "{\"char\":\"%s\",\"name\":\"%s\",\"origRangeId\":\"%s\",\"origMask\":\"%s\",\"origCount\":%d,"
+                "\"hasCustom\":0,\"customMask\":\"\",\"customCount\":0,\"overrideSkill\":0}",
+                cidEsc, cnmEsc, oridEsc, origMask, origCount);
+        }
+    }
+    else if (kind == WEBJOB_RANGE_SYNC)
+    {
+        ArkGuardSetAction("job.rangesync");
+        const char *restoreTarget = nullptr;
+        if (strncmp(g_webJobArg, "restore:", 8) == 0)
+            restoreTarget = g_webJobArg + 8;
+        RangeSyncAll(restoreTarget);
         snprintf(g_webJobOut, sizeof(g_webJobOut), "{\"ok\":1}");
     }
     InterlockedExchange(&g_webJobState, 0);
@@ -10165,6 +11455,21 @@ int ArkWebAdvStateJson(char *out, int cap)
         n += snprintf(out + n, cap - n,
             "%s{\"i\":%d,\"target\":\"%s\",\"targetName\":\"%s\",\"src\":\"%s\",\"srcName\":\"%s\",\"idx\":%d,\"talentName\":\"%s\",\"token\":\"%s\"}",
             i ? "," : "", (int)i, tid, tnEsc, sid, snEsc, r.talentIdx, talEsc, tokEsc);
+    }
+    n += snprintf(out + n, cap - n, "],\"rangeOn\":%d,\"rangeRules\":[", g_rangeOn ? 1 : 0);
+    for (LONG i = 0; i < g_rangeRuleN && i < RANGE_RULE_MAX && n < cap - 400; ++i)
+    {
+        const CustomRangeRule &rr = g_rangeRules[i];
+        if (!rr.charId[0]) continue;
+        char cnm[128] = { 0 };
+        if (!rr.charName[0]) CharNameFromCache(rr.charId, cnm, sizeof(cnm));
+        char cidEsc[96], cnmEsc[128], mskEsc[80];
+        JsonEsc(cidEsc, sizeof(cidEsc), rr.charId);
+        JsonEsc(cnmEsc, sizeof(cnmEsc), rr.charName[0] ? rr.charName : (cnm[0] ? cnm : rr.charId));
+        JsonEsc(mskEsc, sizeof(mskEsc), rr.maskHex);
+        n += snprintf(out + n, cap - n,
+            "%s{\"char\":\"%s\",\"name\":\"%s\",\"overrideSkill\":%d,\"count\":%d,\"mask\":\"%s\"}",
+            i ? "," : "", cidEsc, cnmEsc, rr.overrideSkill ? 1 : 0, rr.gridCount, mskEsc);
     }
     n += snprintf(out + n, cap - n, "]}");
     return n > 0 ? n : 0;
@@ -10391,6 +11696,7 @@ int ArkWebAdvReset(char *out, int cap)
 {
     InterlockedExchange(&g_dragOn, 0);
     InterlockedExchange(&g_copyTalent, 0);
+    InterlockedExchange(&g_rangeOn, 0);
     g_talentMergeActive = 0;
     g_srcTalents = nullptr;
     g_ovN = 0;
@@ -10402,7 +11708,138 @@ int ArkWebAdvReset(char *out, int cap)
     g_bbStatus[0] = 0;
     g_advDesc[0] = 0;
     TalentSaveIni();
+    RangeSaveIni();
+    {
+        char tmp[64];
+        ArkWebQuery(WEBJOB_RANGE_SYNC, "", tmp, sizeof(tmp), 2500);
+    }
     snprintf(g_msg, sizeof(g_msg), "高级功能设置已复位");
     Log("[web.adv] 高级功能已复位");
+    return ArkWebAdvStateJson(out, cap);
+}
+
+int ArkWebAdvRangeOn(int on, char *out, int cap)
+{
+    if (on == 0 || on == 1)
+        InterlockedExchange(&g_rangeOn, on ? 1 : 0);
+    else
+        InterlockedExchange(&g_rangeOn, g_rangeOn ? 0 : 1);
+    RangeSaveIni();
+    char tmp[64];
+    ArkWebQuery(WEBJOB_RANGE_SYNC, "", tmp, sizeof(tmp), 2500);
+    snprintf(g_msg, sizeof(g_msg), g_rangeOn ? "自定义攻击范围已开启" : "自定义攻击范围已关闭");
+    Log("[range] 总开关=%d", (int)g_rangeOn);
+    return ArkWebAdvStateJson(out, cap);
+}
+
+int ArkWebAdvRangeGet(const char *charId, char *out, int cap)
+{
+    if (!out || cap < 64) return 0;
+    if (!charId || !charId[0])
+    {
+        snprintf(out, cap, "{\"err\":\"missing char\"}");
+        return (int)strlen(out);
+    }
+    if (!ArkWebQuery(WEBJOB_RANGE_GET, charId, out, cap, 4000))
+    {
+        snprintf(out, cap, "{\"err\":\"timeout\"}");
+        return (int)strlen(out);
+    }
+    return (int)strlen(out);
+}
+
+int ArkWebAdvRangeSet(const char *charId, int overrideSkill, const char *maskHex, char *out, int cap)
+{
+    if (!charId || !charId[0])
+    {
+        snprintf(g_msg, sizeof(g_msg), "请先选择干员");
+        return ArkWebAdvStateJson(out, cap);
+    }
+    char norm[60];
+    const int cnt = RangeMaskNormalize(maskHex, norm);
+    if (cnt <= 0)
+    {
+        snprintf(g_msg, sizeof(g_msg), "请至少选择一个攻击范围方格");
+        return ArkWebAdvStateJson(out, cap);
+    }
+
+    int pos = RangeFindRuleIdx(charId);
+    if (pos < 0)
+    {
+        const LONG n = g_rangeRuleN;
+        if (n >= RANGE_RULE_MAX)
+        {
+            snprintf(g_msg, sizeof(g_msg), "自定义范围规则已达上限(%d)", RANGE_RULE_MAX);
+            return ArkWebAdvStateJson(out, cap);
+        }
+        pos = (int)n;
+        memset(&g_rangeRules[pos], 0, sizeof(g_rangeRules[pos]));
+        snprintf(g_rangeRules[pos].charId, sizeof(g_rangeRules[pos].charId), "%s", charId);
+        InterlockedExchange(&g_rangeRuleN, n + 1);
+    }
+
+    CustomRangeRule &r = g_rangeRules[pos];
+    r.overrideSkill = overrideSkill ? 1 : 0;
+    snprintf(r.maskHex, sizeof(r.maskHex), "%s", norm);
+    r.gridCount = cnt;
+    r.ver = (int)InterlockedIncrement(&g_rangeVerSeq);
+    snprintf(r.customRangeId, sizeof(r.customRangeId), "ark_cr_%s_v%d", r.charId, r.ver);
+    r.applied = 0;
+
+    InterlockedExchange(&g_rangeOn, 1);
+    RangeSaveIni();
+
+    char tmp[64];
+    ArkWebQuery(WEBJOB_RANGE_SYNC, "", tmp, sizeof(tmp), 4000);
+    snprintf(g_msg, sizeof(g_msg), "已保存自定义范围：%s（%d 格%s）",
+             r.charName[0] ? r.charName : r.charId, r.gridCount,
+             r.overrideSkill ? "·含技能" : "");
+    Log("[range] 保存规则：%s(%s) %d 格 skill=%d id=%s",
+        r.charName, r.charId, r.gridCount, r.overrideSkill, r.customRangeId);
+    return ArkWebAdvStateJson(out, cap);
+}
+
+int ArkWebAdvRangeDel(const char *charId, int clearAll, char *out, int cap)
+{
+    if (clearAll)
+    {
+        const LONG n = g_rangeRuleN;
+        for (LONG i = 0; i < n && i < RANGE_RULE_MAX; ++i)
+        {
+            if (g_rangeRules[i].customRangePin && ArkGcUnpin)
+                ArkGcUnpin(g_rangeRules[i].customRangePin);
+        }
+        InterlockedExchange(&g_rangeRuleN, 0);
+        memset(g_rangeRules, 0, sizeof(g_rangeRules));
+        RangeSaveIni();
+        char tmp[64];
+        ArkWebQuery(WEBJOB_RANGE_SYNC, "restore:*", tmp, sizeof(tmp), 4000);
+        snprintf(g_msg, sizeof(g_msg), "已清空所有自定义攻击范围");
+        Log("[range] 已清空所有自定义攻击范围");
+        return ArkWebAdvStateJson(out, cap);
+    }
+
+    const int pos = RangeFindRuleIdx(charId);
+    if (pos >= 0)
+    {
+        char cidCopy[48];
+        snprintf(cidCopy, sizeof(cidCopy), "%s", g_rangeRules[pos].charId);
+        if (g_rangeRules[pos].customRangePin && ArkGcUnpin)
+            ArkGcUnpin(g_rangeRules[pos].customRangePin);
+        const LONG n = g_rangeRuleN;
+        for (LONG i = pos; i + 1 < n; ++i)
+            g_rangeRules[i] = g_rangeRules[i + 1];
+        if (n > 0)
+        {
+            memset(&g_rangeRules[n - 1], 0, sizeof(g_rangeRules[n - 1]));
+            InterlockedExchange(&g_rangeRuleN, n - 1);
+        }
+        RangeSaveIni();
+        char arg[64], tmp[64];
+        snprintf(arg, sizeof(arg), "restore:%s", cidCopy);
+        ArkWebQuery(WEBJOB_RANGE_SYNC, arg, tmp, sizeof(tmp), 4000);
+        snprintf(g_msg, sizeof(g_msg), "已还原默认攻击范围：%s", cidCopy);
+        Log("[range] 已删除并还原：%s", cidCopy);
+    }
     return ArkWebAdvStateJson(out, cap);
 }

@@ -13,6 +13,10 @@
 
 #include "core/log.h"
 #include "panels/deploy_lab.h"
+#include "panels/rogue_lab.h"
+#include "panels/visual_lab.h"
+#include "panels/sandbox_lab.h"
+#include "panels/graft_lab.h"
 #include "panels/battle_tools.h"
 #include "panels/deploy_web.h"
 
@@ -98,7 +102,7 @@ static void PortWritePref(int port)
 }
 // ---------------------------------------------------------------- 常量与状态
 #define WEB_DEFAULT_PORT 8791
-#define WEB_JSON_MAX     (64 * 1024)
+#define WEB_JSON_MAX     (512 * 1024)
 #define WEB_REQ_MAX      8192
 #define WEB_BODY_MAX     8192
 
@@ -526,6 +530,310 @@ static void HandleRequest(SOCKET s, const char *method, const char *path, const 
     if (!strcmp(path, "/api/adv/reset"))
     {
         const int n = ArkWebAdvReset(big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/adv/range_on"))
+    {
+        char ons[8] = { 0 };
+        if (!GetParam(body, "on", ons, sizeof(ons))) GetParam(query, "on", ons, sizeof(ons));
+        const int n = ArkWebAdvRangeOn(ons[0] ? atoi(ons) : -1, big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/adv/range_get"))
+    {
+        char ch[48] = { 0 };
+        if (!GetParam(query, "char", ch, sizeof(ch))) GetParam(body, "char", ch, sizeof(ch));
+        const int n = ArkWebAdvRangeGet(ch, big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/adv/range_set"))
+    {
+        char ch[48] = { 0 }, sk[8] = { 0 }, mask[96] = { 0 };
+        if (!GetParam(body, "char", ch, sizeof(ch)))    GetParam(query, "char", ch, sizeof(ch));
+        if (!GetParam(body, "skill", sk, sizeof(sk)))   GetParam(query, "skill", sk, sizeof(sk));
+        if (!GetParam(body, "mask", mask, sizeof(mask))) GetParam(query, "mask", mask, sizeof(mask));
+        const int n = ArkWebAdvRangeSet(ch, sk[0] ? atoi(sk) : 0, mask, big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/adv/range_del"))
+    {
+        char ch[48] = { 0 }, clrs[8] = { 0 };
+        if (!GetParam(body, "char", ch, sizeof(ch)))     GetParam(query, "char", ch, sizeof(ch));
+        if (!GetParam(body, "clear", clrs, sizeof(clrs))) GetParam(query, "clear", clrs, sizeof(clrs));
+        const int n = ArkWebAdvRangeDel(ch, clrs[0] ? atoi(clrs) : 0, big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+
+    // 集成战略（肉鸽）
+    if (!strcmp(path, "/api/rogue/state"))
+    {
+        const int n = ArkWebRogueStateJson(big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/rogue/relics"))
+    {
+        char topic[32] = { 0 };
+        if (!GetParam(query, "topic", topic, sizeof(topic))) GetParam(body, "topic", topic, sizeof(topic));
+        const int n = ArkWebRogueRelicsJson(topic, big, WEB_JSON_MAX, 5000);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/rogue/cfg"))
+    {
+        auto optInt = [&](const char *k) -> int {
+            char v[24] = { 0 };
+            if (!GetParam(body, k, v, sizeof(v))) GetParam(query, k, v, sizeof(v));
+            return v[0] ? atoi(v) : -1;
+        };
+        const int n = ArkWebRogueSetCfg(
+            optInt("enable"),
+            optInt("goldOn"),   optInt("goldVal"),
+            optInt("shieldOn"), optInt("shieldVal"),
+            optInt("fragOn"),   optInt("fragVal"),
+            optInt("ignoreCond"),
+            big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/rogue/toggle"))
+    {
+        char topic[32] = { 0 }, id[64] = { 0 }, ons[16] = { 0 }, lays[16] = { 0 };
+        if (!GetParam(body, "topic", topic, sizeof(topic))) GetParam(query, "topic", topic, sizeof(topic));
+        if (!GetParam(body, "id", id, sizeof(id)))          GetParam(query, "id", id, sizeof(id));
+        if (!GetParam(body, "on", ons, sizeof(ons)))        GetParam(query, "on", ons, sizeof(ons));
+        if (!GetParam(body, "layer", lays, sizeof(lays)))   GetParam(query, "layer", lays, sizeof(lays));
+        const int n = ArkWebRogueToggleRelic(topic, id, ons[0] ? atoi(ons) : -1, lays[0] ? atoi(lays) : 1, big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/rogue/clear"))
+    {
+        char topic[32] = { 0 };
+        if (!GetParam(body, "topic", topic, sizeof(topic))) GetParam(query, "topic", topic, sizeof(topic));
+        const int n = ArkWebRogueClear(topic, big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+
+    // 外观与帧率（visual_lab）
+    if (!strcmp(path, "/api/vis/state"))
+    {
+        const int n = ArkWebVisStateJson(big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/vis/catalog"))
+    {
+        const int n = ArkWebVisCatalogJson(big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/vis/fps"))
+    {
+        char ons[16] = { 0 }, vs[16] = { 0 };
+        if (!GetParam(body, "on", ons, sizeof(ons)))    GetParam(query, "on", ons, sizeof(ons));
+        if (!GetParam(body, "fps", vs, sizeof(vs)))    GetParam(query, "fps", vs, sizeof(vs));
+        const int n = ArkWebVisSetFps(ons[0] ? atoi(ons) : -1, vs[0] ? atoi(vs) : -1, big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/vis/home"))
+    {
+        auto optInt = [&](const char *k) -> int {
+            char v[16] = { 0 };
+            if (!GetParam(body, k, v, sizeof(v))) GetParam(query, k, v, sizeof(v));
+            return v[0] ? atoi(v) : -1;
+        };
+        char bg[64] = { 0 }, tm[64] = { 0 };
+        bg[0] = (char)0x7F;
+        tm[0] = (char)0x7F;
+        if (!GetParam(body, "bgId", bg, sizeof(bg)))    GetParam(query, "bgId", bg, sizeof(bg));
+        if (!GetParam(body, "themeId", tm, sizeof(tm))) GetParam(query, "themeId", tm, sizeof(tm));
+        const int n = ArkWebVisSetHome(optInt("bgOn"), bg, optInt("themeOn"), tm,
+                                       optInt("unlockPreview"), optInt("applyNow"), big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+
+    // 战术沙盒（sandbox_lab）
+    if (!strcmp(path, "/api/sb/state"))
+    {
+        char ts[8] = { 0 };
+        if (!GetParam(query, "tiles", ts, sizeof(ts))) GetParam(body, "tiles", ts, sizeof(ts));
+        const int n = ArkWebSbStateJson(atoi(ts), big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/sb/time"))
+    {
+        char fz[8] = { 0 }, st[16] = { 0 }, sp[16] = { 0 }, spo[8] = { 0 };
+        if (!GetParam(body, "freeze", fz, sizeof(fz)))   GetParam(query, "freeze", fz, sizeof(fz));
+        if (!GetParam(body, "step", st, sizeof(st)))     GetParam(query, "step", st, sizeof(st));
+        if (!GetParam(body, "speed", sp, sizeof(sp)))    GetParam(query, "speed", sp, sizeof(sp));
+        if (!GetParam(body, "speedOn", spo, sizeof(spo))) GetParam(query, "speedOn", spo, sizeof(spo));
+        const int n = ArkWebSbTime(fz[0] ? atoi(fz) : -1, st[0] ? atoi(st) : 0,
+                                   sp[0] ? (float)atof(sp) : -1.0f, spo[0] ? atoi(spo) : -1,
+                                   big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/sb/wave"))
+    {
+        char ps[8] = { 0 };
+        if (!GetParam(body, "pause", ps, sizeof(ps))) GetParam(query, "pause", ps, sizeof(ps));
+        const int n = ArkWebSbWave(ps[0] ? atoi(ps) : -1, big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/sb/dummy"))
+    {
+        auto optInt = [&](const char *k, int def) -> int {
+            char v[24] = { 0 };
+            if (!GetParam(body, k, v, sizeof(v))) GetParam(query, k, v, sizeof(v));
+            return v[0] ? atoi(v) : def;
+        };
+        char act[16] = { 0 }, ek[64] = { 0 };
+        if (!GetParam(body, "action", act, sizeof(act))) GetParam(query, "action", act, sizeof(act));
+        if (!GetParam(body, "enemyKey", ek, sizeof(ek))) GetParam(query, "enemyKey", ek, sizeof(ek));
+        const int n = ArkWebSbDummy(act, optInt("row", 2), optInt("col", 4),
+                                    optInt("hp", 10000000), optInt("def", 500), optInt("res", 30),
+                                    optInt("weight", 5), optInt("lockHp", 1), optInt("dir", -1), ek, big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/sb/dps_reset"))
+    {
+        const int n = ArkWebSbDpsReset(big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/sb/buff"))
+    {
+        char tgt[32] = { 0 }, tag[24] = { 0 }, vs[16] = { 0 }, ds[16] = { 0 };
+        if (!GetParam(body, "target", tgt, sizeof(tgt))) GetParam(query, "target", tgt, sizeof(tgt));
+        if (!GetParam(body, "tag", tag, sizeof(tag)))    GetParam(query, "tag", tag, sizeof(tag));
+        if (!GetParam(body, "val", vs, sizeof(vs)))      GetParam(query, "val", vs, sizeof(vs));
+        if (!GetParam(body, "dur", ds, sizeof(ds)))      GetParam(query, "dur", ds, sizeof(ds));
+        const int n = ArkWebSbBuff(tgt, tag, vs[0] ? (float)atof(vs) : 1.0f,
+                                   ds[0] ? (float)atof(ds) : 0.0f, big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/sb/strip"))
+    {
+        char tgt[32] = { 0 }, zd[8] = { 0 }, ps[8] = { 0 };
+        if (!GetParam(body, "target", tgt, sizeof(tgt))) GetParam(query, "target", tgt, sizeof(tgt));
+        if (!GetParam(body, "zeroDef", zd, sizeof(zd)))  GetParam(query, "zeroDef", zd, sizeof(zd));
+        if (!GetParam(body, "persist", ps, sizeof(ps)))  GetParam(query, "persist", ps, sizeof(ps));
+        const int n = ArkWebSbStrip(tgt, zd[0] ? atoi(zd) : 0, ps[0] ? atoi(ps) : 1, big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/sb/duel_cfg"))
+    {
+        auto optInt = [&](const char *k, int def) -> int {
+            char v[24] = { 0 };
+            if (!GetParam(body, k, v, sizeof(v))) GetParam(query, k, v, sizeof(v));
+            return v[0] ? atoi(v) : def;
+        };
+        char hm[24] = { 0 };
+        if (!GetParam(body, "hpMul", hm, sizeof(hm))) GetParam(query, "hpMul", hm, sizeof(hm));
+        const int n = ArkWebSbDuelCfg(optInt("on", -1), optInt("phase", -1),
+                                      hm[0] ? (float)atof(hm) : -1.0f,
+                                      optInt("initSp", -2), optInt("autoSk", -1), big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/sb/duel_team"))
+    {
+        char us[24] = { 0 }, ts[16] = { 0 };
+        if (!GetParam(body, "uid", us, sizeof(us)))   GetParam(query, "uid", us, sizeof(us));
+        if (!GetParam(body, "team", ts, sizeof(ts))) GetParam(query, "team", ts, sizeof(ts));
+        uint32_t uid = us[0] ? (uint32_t)strtoul(us, nullptr, 10) : 0u;
+        int team = ts[0] ? atoi(ts) : -1;
+        const int n = ArkWebSbDuelTeam(uid, team, big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/sb/duel_act"))
+    {
+        char act[24] = { 0 };
+        if (!GetParam(body, "action", act, sizeof(act))) GetParam(query, "action", act, sizeof(act));
+        const int n = ArkWebSbDuelAction(act, big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/sb/duel_stats"))
+    {
+        auto optDbl = [&](const char *k) -> double {
+            char v[24] = { 0 };
+            if (!GetParam(body, k, v, sizeof(v))) GetParam(query, k, v, sizeof(v));
+            return v[0] ? atof(v) : -1.0;
+        };
+        char us[24] = { 0 }, rs[8] = { 0 };
+        if (!GetParam(body, "uid", us, sizeof(us)))     GetParam(query, "uid", us, sizeof(us));
+        if (!GetParam(body, "reset", rs, sizeof(rs))) GetParam(query, "reset", rs, sizeof(rs));
+        uint32_t uid = us[0] ? (uint32_t)strtoul(us, nullptr, 10) : 0u;
+        const int n = ArkWebSbDuelStats(uid, optDbl("hp"), optDbl("atk"), optDbl("def"), optDbl("res"),
+                                        rs[0] ? atoi(rs) : 0, big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/sb/deploy_char"))
+    {
+        auto optInt = [&](const char *k, int def) -> int {
+            char v[24] = { 0 };
+            if (!GetParam(body, k, v, sizeof(v))) GetParam(query, k, v, sizeof(v));
+            return v[0] ? atoi(v) : def;
+        };
+        char ch[48] = { 0 };
+        if (!GetParam(body, "char", ch, sizeof(ch))) GetParam(query, "char", ch, sizeof(ch));
+        const int n = ArkWebSbDeployChar(ch, optInt("phase", 2), optInt("level", 90), optInt("pot", 6),
+                                         optInt("skill", 2), optInt("skillLvl", 10),
+                                         optInt("row", 2), optInt("col", 4), optInt("dir", 1),
+                                         optInt("team", 0), big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+
+    // 技能缝合（graft_lab）
+    if (!strcmp(path, "/api/graft/state"))
+    {
+        const int n = ArkWebGraftStateJson(big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/graft/char_meta"))
+    {
+        char ch[48] = { 0 };
+        if (!GetParam(query, "char", ch, sizeof(ch))) GetParam(body, "char", ch, sizeof(ch));
+        if (!ch[0]) { RespondText(s, "400 Bad Request", "missing char"); return; }
+        const int n = ArkWebGraftCharMetaJson(ch, big, WEB_JSON_MAX, 5000);
+        if (n <= 0) { RespondText(s, "504 Gateway Timeout", "timeout"); return; }
+        RespondJson(s, big);
+        return;
+    }
+    if (!strcmp(path, "/api/graft/skill_cfg"))
+    {
+        auto optInt = [&](const char *k, int def) -> int {
+            char v[16] = { 0 };
+            if (!GetParam(body, k, v, sizeof(v))) GetParam(query, k, v, sizeof(v));
+            return v[0] ? atoi(v) : def;
+        };
+        char act[16] = { 0 }, tgt[48] = { 0 }, src[48] = { 0 }, sid[64] = { 0 };
+        if (!GetParam(body, "action", act, sizeof(act)))   GetParam(query, "action", act, sizeof(act));
+        if (!GetParam(body, "target", tgt, sizeof(tgt)))   GetParam(query, "target", tgt, sizeof(tgt));
+        if (!GetParam(body, "src", src, sizeof(src)))      GetParam(query, "src", src, sizeof(src));
+        if (!GetParam(body, "skillId", sid, sizeof(sid)))  GetParam(query, "skillId", sid, sizeof(sid));
+        const int n = ArkWebGraftSkillCfg(optInt("on", -1), act, tgt, src, optInt("skillIdx", 0), sid,
+                                          optInt("lvl", 10), optInt("infDur", 0), optInt("idx", -1),
+                                          big, WEB_JSON_MAX);
         Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
         return;
     }

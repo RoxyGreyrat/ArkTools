@@ -52,6 +52,10 @@
 
 #include "probe.h"
 #include "panels/deploy_lab.h"
+#include "panels/rogue_lab.h"
+#include "panels/visual_lab.h"
+#include "panels/sandbox_lab.h"
+#include "panels/graft_lab.h"
 #include "panels/battle_tools.h"
 #include "panels/deploy_web.h"
 #include "core/log.h"
@@ -147,12 +151,20 @@ void Mod_OnReady()
     if (safeMode || noDeploy)
         Log("[safe] 跳过 ArkDeployReady（%s）", safeMode ? "SAFEMODE" : "NO_DEPLOY");
     else
+    {
         ArkDeployReady();
+        ArkRogueReady();
+        ArkVisualReady();
+        ArkGraftReady();
+    }
 
     if (safeMode || noBattle)
         Log("[safe] 跳过 ArkBattleReady（%s）", safeMode ? "SAFEMODE" : "NO_BATTLE");
     else
+    {
         ArkBattleReady();
+        ArkSandboxReady();
+    }
 
     ArkWebStart(8791);   // 局域网网页控制台
 
@@ -197,6 +209,10 @@ void Mod_OnTick()
 {
     ArkBattleTick();
     ArkDeployTick();   // 部署实验：只读列表请求（技能名），Worker 上跑
+    ArkRogueTick();    // 集成战略：主题/目录补加载 & 活跃主题探测
+    ArkVisualTick();   // 视觉/帧率：主界面背景与主题目录加载
+    ArkSandboxTick();  // 战斗沙盒
+    ArkGraftTick();    // 技能缝合 & 试玩：干员元数据查询
 
     // ---- 示例：每秒读一次单例里的字段，只在值变化时打日志（★ 必须限流）----
     //
@@ -232,6 +248,8 @@ void Mod_OnGameThread()
     ConsumeRequest();
     ArkBattlePump();
     ArkDeployPump();   // 部署实验：游戏线程上跑
+    ArkVisualPump();   // 视觉/帧率：游戏线程调 FPS/热切主界面
+    ArkSandboxPump();  // 战斗沙盒：游戏线程执行打桩/Buff/快照采样
 }
 
 // 渲染线程，在面板 TabBar 里追加你自己的 tab

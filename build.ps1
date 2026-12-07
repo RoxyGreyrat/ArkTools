@@ -1,4 +1,4 @@
-# build.ps1 — 一条命令构建 il2cpp_mod.dll（推荐入口：它还做了 ABI 陈旧检查）
+﻿# build.ps1 — 一条命令构建 il2cpp_mod.dll（推荐入口：它还做了 ABI 陈旧检查）
 #
 #   .\build.ps1            增量构建（对象已存在且依赖没变则跳过）
 #   .\build.ps1 -Clean     先清 build/ 再全量构建
@@ -97,6 +97,10 @@ $units = [ordered]@{
     "panel_hotkeys"         = @{ src = "src/panels/hotkeys.cpp";                       cc = $CXX; fl = $CXXFLAGS }
     "panel_dumper"          = @{ src = "src/panels/dumper.cpp";                        cc = $CXX; fl = $CXXFLAGS }
     "panel_deploy_lab"      = @{ src = "src/panels/deploy_lab.cpp";                    cc = $CXX; fl = $CXXFLAGS }
+    "panel_rogue_lab"       = @{ src = "src/panels/rogue_lab.cpp";                     cc = $CXX; fl = $CXXFLAGS }
+    "panel_visual_lab"      = @{ src = "src/panels/visual_lab.cpp";                    cc = $CXX; fl = $CXXFLAGS }
+    "panel_sandbox_lab"     = @{ src = "src/panels/sandbox_lab.cpp";                   cc = $CXX; fl = $CXXFLAGS }
+    "panel_graft_lab"       = @{ src = "src/panels/graft_lab.cpp";                     cc = $CXX; fl = $CXXFLAGS }
     "panel_deploy_web"      = @{ src = "src/panels/deploy_web.cpp";                    cc = $CXX; fl = $CXXFLAGS }
     "panel_battle_tools"    = @{ src = "src/panels/battle_tools.cpp";                  cc = $CXX; fl = $CXXFLAGS }
     "imgui"                 = @{ src = "$IMGUI/imgui.cpp";                            cc = $CXX; fl = $CXXFLAGS }

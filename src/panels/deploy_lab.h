@@ -52,3 +52,9 @@ int ArkWebAdvSetTalent(int on, const char *srcCharId, char *out, int cap);
 int ArkWebAdvTalentRuleAdd(const char *targetId, const char *srcId, int talentIdx, char *out, int cap);
 int ArkWebAdvTalentRuleDel(int idx, int clearAll, char *out, int cap);
 int ArkWebAdvReset(char *out, int cap);
+
+// 自定义攻击范围（15×15 网格编辑）
+int ArkWebAdvRangeOn(int on, char *out, int cap);
+int ArkWebAdvRangeGet(const char *charId, char *out, int cap);
+int ArkWebAdvRangeSet(const char *charId, int overrideSkill, const char *maskHex, char *out, int cap);
+int ArkWebAdvRangeDel(const char *charId, int clearAll, char *out, int cap);

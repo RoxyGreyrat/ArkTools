@@ -967,16 +967,16 @@ input[type=number]:focus,input[type=text]:focus{outline:0;border-color:var(--cy)
   </div>
 </div>
 
-<!-- ==================== 页 2：战术沙盒 ==================== -->
-<div id="p_sandbox" style="display:none" data-sub="map">
+<!-- ==================== 页 2：战术沙盒（含干员改装） ==================== -->
+<div id="p_sandbox" style="display:none" data-sub="map" data-view="play">
   <div class="hud-bar">
     <div style="min-width:0">
       <div class="hud-title">
         <span class="hud-bar-ind"></span>
-        <span>PRTS 沙盒实战演练</span>
+        <span>PRTS 战术沙盒 &amp; 干员改装</span>
         <button class="info-ico" type="button" data-tip="sb_main" onclick="toggleTip(this,event)" aria-label="功能说明">i</button>
       </div>
-      <div class="sub" id="sb_msg" style="margin-top:2px">进入任意战斗后自动刷新地形格网、单位态势与实时 DPS</div>
+      <div class="sub" id="sb_msg" style="margin-top:2px">进入任意战斗后自动刷新地形格网、单位态势与实时 DPS；改装规则同时作用于编队与点格部署</div>
     </div>
     <div class="row" style="gap:6px;flex:0 0 auto">
       <span class="badge prts-num" id="sb_tick_badge">T=0</span>
@@ -984,6 +984,13 @@ input[type=number]:focus,input[type=text]:focus{outline:0;border-color:var(--cy)
     </div>
   </div>
 
+  <!-- 沙盒一级模式切换：实战演练 / 干员改装（PC & 手机共用） -->
+  <div class="subnav" id="sb_view_nav" style="margin-bottom:10px">
+    <button type="button" class="on" data-v="play" onclick="sbSetView('play')">实战演练 · 小地图 / 斗蛐蛐</button>
+    <button type="button" data-v="lab" onclick="sbSetView('lab')">干员改装 · 技能 / 天赋 / 模组 / 范围</button>
+  </div>
+
+  <div id="sb_view_play">
   <!-- 手机端五段切换 -->
   <div class="subnav" id="sb_subnav">
     <button type="button" class="on" data-s="map" onclick="sbSetSub('map')">态势小地图</button>
@@ -1015,20 +1022,44 @@ input[type=number]:focus,input[type=text]:focus{outline:0;border-color:var(--cy)
         <div class="sb-pick-box" id="sb_deploy_bar" style="display:none">
           <div class="row" style="gap:6px;flex-wrap:wrap">
             <input type="text" id="sb_dep_q" placeholder="搜索全图鉴干员名/代号" oninput="sbFilterDep()" style="flex:1;min-width:140px;padding:6px 10px;font-size:12.5px">
-            <select class="adv-sel" id="sb_dep_char" style="flex:1.4;min-width:150px"></select>
+            <select class="adv-sel" id="sb_dep_char" onchange="sbOnDepCharChange(true)" style="flex:1.4;min-width:150px"></select>
+          </div>
+          <div class="row" style="gap:6px;margin-top:6px;align-items:center">
+            <span class="sub" style="flex:0 0 auto;font-size:11.5px">干员皮肤</span>
+            <select class="adv-sel" id="sb_dep_skin" style="flex:1;min-width:160px"><option value="">默认皮肤（按精英阶段）</option></select>
+          </div>
+          <div style="margin-top:6px;padding:7px 8px;border-radius:8px;background:rgba(0,216,255,.04);border:1px solid var(--line)">
+            <div class="row" style="gap:6px;align-items:center;flex-wrap:wrap">
+              <span class="sub" style="flex:0 0 auto;font-size:11.5px;color:var(--tx2);font-weight:600">携带模组</span>
+              <button class="pre" id="sb_dep_eq_cross_btn" type="button" style="padding:3px 8px;font-size:11px" onclick="sbToggleDepCrossEquip()">使用其他干员模组</button>
+              <span class="sub" id="sb_dep_eq_src_lbl" style="font-size:11px;margin-left:auto">来源：本干员</span>
+            </div>
+            <div id="sb_dep_eq_cross_wrap" style="display:none;margin-top:6px">
+              <div class="row" style="gap:6px;flex-wrap:wrap">
+                <input type="text" id="sb_dep_eq_q" placeholder="搜索模组来源干员名/代号" oninput="sbFilterDepEqSrc()" style="flex:1;min-width:130px;padding:5px 9px;font-size:12px">
+                <select class="adv-sel" id="sb_dep_eq_src" onchange="sbOnDepEqSrcChange()" style="flex:1.3;min-width:140px"></select>
+              </div>
+            </div>
+            <div class="row" style="gap:6px;margin-top:6px;align-items:center">
+              <select class="adv-sel" id="sb_dep_equip" style="flex:1;min-width:140px"><option value="">不穿戴 / 沿用改装规则</option></select>
+              <select class="adv-sel" id="sb_dep_eqlv" style="width:76px;flex:0 0 auto"><option value="1">1级</option><option value="2">2级</option><option value="3" selected>3级</option></select>
+            </div>
           </div>
           <div class="adv-spnum" style="margin-top:6px;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px">
             <div class="adv-fld"><label>精英阶段</label><select class="adv-sel" id="sb_dep_phase" onchange="sbOnDepPhase()"><option value="0">精0</option><option value="1">精1</option><option value="2" selected>精2</option></select></div>
             <div class="adv-fld"><label>等级</label><input type="number" class="prts-num" id="sb_dep_lvl" value="90" min="1" max="90"></div>
             <div class="adv-fld"><label>潜能</label><select class="adv-sel" id="sb_dep_pot"><option value="1">1潜</option><option value="2">2潜</option><option value="3">3潜</option><option value="4">4潜</option><option value="5">5潜</option><option value="6" selected>满潜</option></select></div>
-            <div class="adv-fld"><label>阵营</label><select class="adv-sel" id="sb_dep_team"><option value="0" selected>普通蓝方(未参战)</option><option value="1">红方·阵营1</option><option value="2">红方·阵营2</option><option value="3">红方·阵营3</option><option value="4">红方·阵营4</option></select></div>
+            <div class="adv-fld"><label>阵营</label><select class="adv-sel" id="sb_dep_team"><option value="0" selected>未参战 (原版蓝条)</option><option value="1">阵营1 (红血条)</option><option value="2">阵营2 (橙血条)</option><option value="3">阵营3 (绿血条)</option><option value="4">阵营4 (紫血条)</option></select></div>
           </div>
           <div class="adv-spnum" style="margin-top:6px;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px">
             <div class="adv-fld"><label>携带技能</label><select class="adv-sel" id="sb_dep_sk"><option value="0">1技能</option><option value="1">2技能</option><option value="2" selected>3技能</option></select></div>
             <div class="adv-fld"><label>技能等级</label><select class="adv-sel" id="sb_dep_sklvl"><option value="1">1级</option><option value="2">2级</option><option value="3">3级</option><option value="4">4级</option><option value="5">5级</option><option value="6">6级</option><option value="7">7级</option><option value="8">专一</option><option value="9">专二</option><option value="10" selected>专三</option></select></div>
             <div class="adv-fld"><label>朝向</label><select class="adv-sel" id="sb_dep_dir"><option value="1" selected>朝右 →</option><option value="0">朝上 ↑</option><option value="2">朝下 ↓</option><option value="3">朝左 ←</option></select></div>
           </div>
-          <div class="sub" style="margin-top:5px">支持直接部署编队外任意干员并自定义练度，选好后点击下方小地图任意格即可投放</div>
+          <div class="row" style="gap:6px;margin-top:6px;align-items:center">
+            <span class="sub" style="flex:1">支持全图鉴任意练度/皮肤/跨干员模组；改装页的天赋替换与技能缝合自动生效</span>
+            <button class="btn b-sec b-xs" type="button" style="flex:0 0 auto" onclick="sbJumpToTalentForDep()">配天赋/改装 →</button>
+          </div>
         </div>
 
         <!-- 点格投放怪物快捷提示（跟随右侧面板所选怪物与模式） -->
@@ -1044,11 +1075,11 @@ input[type=number]:focus,input[type=text]:focus{outline:0;border-color:var(--cy)
           <span class="sb-lg"><i class="sb-sw" style="background:#131C24;border:1px solid #334155"></i>地面</span>
           <span class="sb-lg"><i class="sb-sw" style="background:rgba(255,77,79,.45)"></i>出怪口</span>
           <span class="sb-lg"><i class="sb-sw" style="background:rgba(0,216,255,.45)"></i>保护点</span>
-          <span class="sb-lg"><i class="sb-sw" style="background:#38BDF8;border-radius:50%"></i>蓝方</span>
-          <span class="sb-lg"><i class="sb-sw" style="background:#FB7185;border-radius:50%"></i>阵营1</span>
-          <span class="sb-lg"><i class="sb-sw" style="background:#F59E0B;border-radius:50%"></i>阵营2</span>
-          <span class="sb-lg"><i class="sb-sw" style="background:#34D399;border-radius:50%"></i>阵营3</span>
-          <span class="sb-lg"><i class="sb-sw" style="background:#C084FC;border-radius:50%"></i>阵营4</span>
+          <span class="sb-lg"><i class="sb-sw" style="background:#38BDF8;border-radius:50%"></i>未参战</span>
+          <span class="sb-lg"><i class="sb-sw" style="background:#FB7185;border-radius:50%"></i>阵营1(红)</span>
+          <span class="sb-lg"><i class="sb-sw" style="background:#F59E0B;border-radius:50%"></i>阵营2(橙)</span>
+          <span class="sb-lg"><i class="sb-sw" style="background:#34D399;border-radius:50%"></i>阵营3(绿)</span>
+          <span class="sb-lg"><i class="sb-sw" style="background:#C084FC;border-radius:50%"></i>阵营4(紫)</span>
           <span class="sb-lg"><i class="sb-sw" style="background:#FFB800;border-radius:50%"></i>木桩</span>
           <span class="sb-lg"><i class="sb-sw" style="background:#F87171;border-radius:50%"></i>敌人</span>
         </div>
@@ -1089,7 +1120,7 @@ input[type=number]:focus,input[type=text]:focus{outline:0;border-color:var(--cy)
         <div class="row">
           <div>
             <div class="name"><span>干员斗蛐蛐擂台</span><span class="prts-tag sub pc-only">OPERATOR DUEL</span><button class="info-ico" type="button" data-tip="sb_duel" onclick="toggleTip(this,event)" aria-label="功能说明">i</button></div>
-            <div class="sub">选中参战单位统一变为红方（仅红血条、小人不变红），手动分到不同阵营即可红方互殴；分好阵营后点「开始对决」</div>
+            <div class="sub">参战干员底层保持原生蓝方（完整保留技能与天赋），按阵营1~4显示红/橙/绿/紫血条并跨阵营互打；分好阵营后点「开始对决」</div>
           </div>
           <div class="sw cy" id="sw_sb_duel" onclick="sbToggleDuel()"><i></i></div>
         </div>
@@ -1104,7 +1135,7 @@ input[type=number]:focus,input[type=text]:focus{outline:0;border-color:var(--cy)
 
         <div class="grid2" style="margin-top:8px;margin-bottom:0">
           <button class="btn b-sec b-sm" type="button" onclick="sbDuelAct('heal_reset')">回满血与技力</button>
-          <button class="btn b-danger-soft b-sm" type="button" onclick="sbDuelAct('clear_red')">全员退赛(蓝方)</button>
+          <button class="btn b-danger-soft b-sm" type="button" onclick="sbDuelAct('clear_red')">全员退赛</button>
         </div>
 
         <div style="margin-top:9px;padding:9px 10px;border-radius:10px;background:var(--s2);border:1px solid var(--line)">
@@ -1127,16 +1158,13 @@ input[type=number]:focus,input[type=text]:focus{outline:0;border-color:var(--cy)
                 <option value="-1">保留当前</option>
               </select>
             </div>
-            <div class="adv-fld"><label>自动开技托管</label>
-              <select class="adv-sel" id="sb_duel_autosk" onchange="sbDuelCfgSend({autoSk:parseInt(this.value)})">
-                <option value="1" selected>参战单位自动</option>
-                <option value="0">全部手动</option>
-              </select>
+            <div class="adv-fld" style="grid-column:1/-1"><label>自动开技托管（可多选阵营）</label>
+              <div class="row" id="sb_duel_autosk_bar" style="gap:4px;flex-wrap:wrap;margin-top:4px"><span class="sub" style="font-size:11px">加载中…</span></div>
             </div>
           </div>
         </div>
 
-        <div class="sub" style="margin-top:9px;font-weight:600;color:var(--tx2)">场上干员阵营分配 &amp; 单单位属性（选入阵营1~4均切为红血条，不同阵营互打）</div>
+        <div class="sub" style="margin-top:9px;font-weight:600;color:var(--tx2)">场上干员阵营分配 &amp; 单单位属性（阵营1~4对应红/橙/绿/紫血条，跨阵营互打、未参战隔离）</div>
         <div id="sb_duel_roster" style="margin-top:6px;display:flex;flex-direction:column;gap:6px">
           <div class="sub" style="padding:8px 0;text-align:center">进入战斗并部署干员后显示实时阵营列表</div>
         </div>
@@ -1316,25 +1344,19 @@ input[type=number]:focus,input[type=text]:focus{outline:0;border-color:var(--cy)
       </div>
     </div>
   </div>
-</div>
+  </div><!-- /#sb_view_play -->
 
-<!-- ==================== 页 3：干员改装（原高级功能升级） ==================== -->
-<div id="p_lab" style="display:none">
-  <div class="hud-bar">
-    <div style="min-width:0">
-      <div class="hud-title">
-        <span class="hud-bar-ind"></span>
-        <span>干员改装实验室</span>
-        <span class="prts-tag sub pc-only">OPERATOR LAB</span>
-      </div>
-      <div class="sub" style="margin-top:2px">技能缝合、天赋复制、15×15 攻击范围与参数编辑</div>
-    </div>
+  <!-- 沙盒内嵌：干员改装实验室（已合并进沙盒页，支持编队进战与控制台点格部署） -->
+  <div id="sb_view_lab" style="display:none">
+  <div class="row" style="margin-bottom:10px;gap:8px">
+    <div class="sub" style="flex:1">技能缝合、天赋替换与复制、跨干员模组、15×15 攻击范围与参数编辑（编队与点格部署通用）</div>
     <button class="btn b-danger-soft b-sm" type="button" onclick="advReset()">重置局内缓存</button>
   </div>
 
   <div class="subnav" id="lab_subnav">
     <button type="button" class="on" data-l="graft" onclick="labSetSub('graft')">技能缝合</button>
-    <button type="button" data-l="talent" onclick="labSetSub('talent')">天赋复制</button>
+    <button type="button" data-l="talent" onclick="labSetSub('talent')">天赋替换/复制</button>
+    <button type="button" data-l="equip" onclick="labSetSub('equip')">跨干员模组</button>
     <button type="button" data-l="range" onclick="labSetSub('range')">攻击范围</button>
     <button type="button" data-l="deck" onclick="labSetSub('deck')">卡组与数值</button>
   </div>
@@ -1345,7 +1367,7 @@ input[type=number]:focus,input[type=text]:focus{outline:0;border-color:var(--cy)
       <div class="row">
         <div>
           <div class="name"><span>跨干员技能缝合</span><button class="info-ico" type="button" data-tip="lab_graft" onclick="toggleTip(this,event)" aria-label="功能说明">i</button></div>
-          <div class="sub">将 B 干员任意技能替换装到 A 干员身上，自动随进战预加载</div>
+          <div class="sub">将 B 干员任意技能替换装到 A 干员身上，编队进战与点格放干员均自动预加载生效</div>
         </div>
         <div class="sw lg green" id="sw_gr_on" onclick="grToggleOn()"><i></i></div>
       </div>
@@ -1392,18 +1414,18 @@ input[type=number]:focus,input[type=text]:focus{outline:0;border-color:var(--cy)
         <div class="name"><span>已配置技能缝合</span><span class="badge on prts-num" id="gr_rule_cnt">0 项</span></div>
         <button class="btn b-danger-soft b-sm" type="button" onclick="grClearRules()">清空</button>
       </div>
-      <div class="sub" style="margin-top:4px">配置自动持久化保存，在进入战斗前即完成预加载与绑定（含伴生召唤物）</div>
+      <div class="sub" style="margin-top:4px">配置自动持久化保存，编队进战与控制台点格放干员均自动完成预加载与绑定（含伴生召唤物）</div>
       <div class="adv-tr-rules" id="gr_rules"></div>
     </div>
   </div>
 
-  <!-- 子页 B：复制天赋 -->
+  <!-- 子页 B：天赋替换 / 复制 -->
   <div id="lab_p_talent" class="two-col" style="display:none">
     <div class="card">
       <div class="row">
         <div style="min-width:0">
-          <div class="name"><span>复制天赋</span><span class="prts-tag sub">TALENT COPY</span><button class="info-ico" type="button" data-tip="adv_tal" onclick="toggleTip(this,event)" aria-label="功能说明">i</button></div>
-          <div class="sub">局外配置保存 · 进关部署目标干员生效（支持召唤物）</div>
+          <div class="name"><span>天赋替换 / 复制</span><span class="prts-tag sub">TALENT MOD</span><button class="info-ico" type="button" data-tip="adv_tal" onclick="toggleTip(this,event)" aria-label="功能说明">i</button></div>
+          <div class="sub">支持追加叠加或替换目标原天赋 · 编队进战与控制台点格部署均自动预加载生效</div>
         </div>
         <div class="sw green" id="sw_adv_talent"><i></i></div>
       </div>
@@ -1411,7 +1433,7 @@ input[type=number]:focus,input[type=text]:focus{outline:0;border-color:var(--cy)
       <div class="adv-tr-box">
         <div class="adv-tr-pick">
           <div class="adv-tr-hd">
-            <span class="adv-tr-lbl">目标干员（获得天赋）</span>
+            <span class="adv-tr-lbl">目标干员（获得/替换天赋）</span>
             <span class="adv-tr-sel" id="adv_tr_tgt_sel">未选择</span>
           </div>
           <input type="text" id="adv_tr_tgt_q" placeholder="搜索目标干员" autocomplete="off" oninput="advFilterOp('tgt')" onfocus="advFilterOp('tgt')" style="padding:7px 10px;font-size:13px">
@@ -1432,6 +1454,16 @@ input[type=number]:focus,input[type=text]:focus{outline:0;border-color:var(--cy)
               <option value="-1">全部天赋</option>
             </select>
           </div>
+          <div class="row mini" style="gap:8px;margin-top:6px;padding-top:6px">
+            <span class="sub" style="flex:0 0 auto">挂载方式</span>
+            <select class="adv-sel" id="adv_tr_rep">
+              <option value="-1">追加（保留原天赋）</option>
+              <option value="0">替换目标第 1 天赋</option>
+              <option value="1">替换目标第 2 天赋</option>
+              <option value="2">替换目标第 3 天赋</option>
+              <option value="-2">替换目标全部原天赋</option>
+            </select>
+          </div>
           <div class="adv-desc" id="adv_tr_desc" style="margin-top:6px"></div>
         </div>
 
@@ -1445,6 +1477,63 @@ input[type=number]:focus,input[type=text]:focus{outline:0;border-color:var(--cy)
     <div class="card">
       <div class="name"><span>已保存天赋规则</span></div>
       <div class="adv-tr-rules" id="adv_tr_rules"></div>
+    </div>
+  </div>
+
+  <!-- 子页 C：跨干员模组改装 -->
+  <div id="lab_p_equip" class="two-col" style="display:none">
+    <div class="card">
+      <div class="row">
+        <div>
+          <div class="name"><span>跨干员模组改装</span><span class="prts-tag sub">EQUIP SWAP</span><button class="info-ico" type="button" data-tip="lab_equip" onclick="toggleTip(this,event)" aria-label="功能说明">i</button></div>
+          <div class="sub">让目标干员穿戴自身或任意其他干员的 1~3 级模组（编队进战与点格部署通用）</div>
+        </div>
+        <div class="sw lg green" id="sw_eq_on" onclick="eqToggleOn()"><i></i></div>
+      </div>
+
+      <div class="adv-tr-box">
+        <div class="adv-tr-pick">
+          <div class="adv-tr-hd">
+            <span class="adv-tr-lbl">目标干员（穿戴模组）</span>
+            <span class="adv-tr-sel" id="eq_tgt_sel">未选择</span>
+          </div>
+          <input type="text" id="eq_tgt_q" placeholder="搜索目标干员名或代号" oninput="eqFilterOp('tgt')" onfocus="eqFilterOp('tgt')" style="padding:7px 10px;font-size:13px">
+          <div class="adv-tr-cand" id="eq_tgt_cand"></div>
+        </div>
+
+        <div class="adv-tr-pick">
+          <div class="adv-tr-hd">
+            <span class="adv-tr-lbl">模组来源干员（可选其他干员）</span>
+            <span class="adv-tr-sel" id="eq_src_sel">未选择</span>
+          </div>
+          <input type="text" id="eq_src_q" placeholder="搜索模组来源干员名或代号" oninput="eqFilterOp('src')" onfocus="eqFilterOp('src')" style="padding:7px 10px;font-size:13px">
+          <div class="adv-tr-cand" id="eq_src_cand"></div>
+
+          <div class="row mini" style="gap:8px;margin-top:8px;padding-top:8px">
+            <span class="sub" style="flex:0 0 auto">选择模组</span>
+            <select class="adv-sel" id="eq_sel"></select>
+          </div>
+          <div class="row mini" style="gap:8px;margin-top:6px;padding-top:6px">
+            <span class="sub" style="flex:0 0 auto">模组等级</span>
+            <select class="adv-sel" id="eq_lv">
+              <option value="1">1 级（特性升级）</option>
+              <option value="2">2 级（天赋强化）</option>
+              <option value="3" selected>3 级（满级模组）</option>
+            </select>
+          </div>
+        </div>
+
+        <button class="btn b-cy chamfer-sm" type="button" onclick="eqAddRule()">添加模组改装规则</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row">
+        <div class="name"><span>已配置模组改装</span><span class="badge on prts-num" id="eq_rule_cnt">0 项</span></div>
+        <button class="btn b-danger-soft b-sm" type="button" onclick="eqClearRules()">清空</button>
+      </div>
+      <div class="sub" style="margin-top:4px">自动持久化保存；控制台点格放干员若未单独指定模组则自动沿用此规则，并完整预加载跨干员模组预制体与天赋组件</div>
+      <div class="adv-tr-rules" id="eq_rules"></div>
     </div>
   </div>
 
@@ -1570,7 +1659,8 @@ input[type=number]:focus,input[type=text]:focus{outline:0;border-color:var(--cy)
       </div>
     </div>
   </div>
-</div>
+  </div><!-- /#sb_view_lab -->
+</div><!-- /#p_sandbox -->
 
 <!-- ==================== 页 4：肉鸽（集成战略） ==================== -->
 <div id="p_rogue" style="display:none" data-sub="cat">
@@ -1789,6 +1879,35 @@ input[type=number]:focus,input[type=text]:focus{outline:0;border-color:var(--cy)
     </div>
     <div id="bondMsg" class="sub" style="margin-top:8px;min-height:16px"></div>
   </div>
+
+  <!-- 卫戍协议：指定盟约层数（分永久与临时） -->
+  <div class="card" style="grid-column:1/-1">
+    <div class="row" style="gap:10px;flex-wrap:wrap;justify-content:space-between;align-items:flex-start">
+      <div style="min-width:0;flex:1 1 320px">
+        <div class="name" style="flex-wrap:wrap;gap:6px">
+          <span>指定盟约层数（永久 / 临时）</span>
+          <span class="prts-tag sub">COVENANT STACKS</span>
+          <span class="badge prts-num" id="ac_bond_state" style="font-size:11px">未进局</span>
+          <span class="badge on prts-num" id="ac_bond_ovr_cnt" style="font-size:11px">偏移 0 项</span>
+          <button class="info-ico" type="button" data-tip="ac_bond_set" onclick="toggleTip(this,event)" aria-label="功能说明">i</button>
+        </div>
+        <div class="sub" style="margin-top:3px">请<b style="color:var(--warn,#FFB800)">进入卫戍战斗后再进行修改</b>（不锁死数值；修改后战斗内该盟约<b style="color:var(--cy)">任意触发一次原生叠层</b>即真实写入服务端并永久保存，未触发前由本地跨回合保留）</div>
+      </div>
+      <div class="row" style="gap:6px;flex:0 0 auto;flex-wrap:wrap;align-items:center;justify-content:flex-end">
+        <label class="sub" style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;padding:4px 9px;border-radius:7px;border:1px solid var(--line);background:var(--s2);font-size:12px;user-select:none">
+          <input type="checkbox" id="ac_bond_only_act" onchange="acRenderBonds(true)">
+          <span>仅显示已激活</span>
+          <span class="prts-num" id="ac_bond_act_cnt" style="opacity:.75">(0/0)</span>
+        </label>
+        <button class="btn b-cy b-sm" type="button" onclick="acBondRefresh(true)">刷新盟约</button>
+        <button class="btn b-danger-soft b-sm" type="button" onclick="acBondClearAll()">清除全部偏移</button>
+      </div>
+    </div>
+
+    <div id="ac_bond_list" style="margin-top:10px;display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:8px">
+      <div class="sub" style="padding:12px 0;text-align:center;grid-column:1/-1">进入卫戍对局后自动同步全部盟约（建议进入战斗后再修改）</div>
+    </div>
+  </div>
   </div>
 </div>
 
@@ -1999,12 +2118,7 @@ input[type=number]:focus,input[type=text]:focus{outline:0;border-color:var(--cy)
       <div class="tab" data-t="sandbox">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></svg>
         <span>沙盒</span>
-        <span class="tab-sub pc-only prts-tag">SANDBOX</span>
-      </div>
-      <div class="tab pc-only-tab" data-t="lab">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 22 8.5 22 15.5 12 22 2 15.5 2 8.5 12 2"/><path d="M12 22V12M22 8.5L12 12M2 8.5L12 12"/></svg>
-        <span>改装</span>
-        <span class="tab-sub pc-only prts-tag">LAB</span>
+        <span class="tab-sub pc-only prts-tag">SANDBOX &amp; LAB</span>
       </div>
       <div class="tab" data-t="rogue">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 19 9 12 22 5 9 12 2"/><circle cx="12" cy="10" r="2.2"/></svg>
@@ -2076,28 +2190,27 @@ function toggleMobTbar(){
 /* ==================== 全局导航切换 ==================== */
 var PAGE_META={
   battle:['COMBAT','作战总控'],
-  sandbox:['SANDBOX','战术沙盒'],
-  lab:['LAB','干员改装实验室'],
+  sandbox:['SANDBOX','战术沙盒 & 干员改装'],
   rogue:['ROGUELIKE','集成战略 · 肉鸽'],
   ac:['GARRISON','卫戍协议'],
   visual:['VISUAL','外观与画质']
 };
-function switchTab(tab,sub){
+var SB_VIEW='play';
+function sbSetView(v,sub){
   closeAllTips();
-  CUR_TAB=tab||'battle';
-  document.querySelectorAll('.tab').forEach(function(e){
-    var isOn=(e.dataset.t===CUR_TAB);
-    e.classList.toggle('on',isOn);
+  SB_VIEW=(v==='lab')?'lab':'play';
+  if($('p_sandbox')) $('p_sandbox').dataset.view=SB_VIEW;
+  document.querySelectorAll('#sb_view_nav button').forEach(function(b){
+    b.className=(b.dataset.v===SB_VIEW)?'on':'';
   });
-  $('adv_entry').className='brand-ico chamfer-sm'+(CUR_TAB==='lab'?' on':'');
-  ['battle','sandbox','lab','rogue','ac','visual'].forEach(function(k){
-    $('p_'+k).style.display=(k===CUR_TAB)?'':'none';
-  });
-  var pm=PAGE_META[CUR_TAB]||['PRTS',CUR_TAB];
-  $('pc_page_tag').textContent=pm[0];
-  $('pc_page_title').textContent=pm[1];
-
-  if(CUR_TAB==='sandbox'){
+  if($('sb_view_play')) $('sb_view_play').style.display=(SB_VIEW==='play')?'':'none';
+  if($('sb_view_lab'))  $('sb_view_lab').style.display=(SB_VIEW==='lab')?'':'none';
+  $('adv_entry').className='brand-ico chamfer-sm'+((CUR_TAB==='sandbox'&&SB_VIEW==='lab')?' on':'');
+  if(SB_VIEW==='lab'){
+    if(sub) labSetSub(sub);
+    else labSetSub(LAB_SUB||'graft');
+    advEnsureChars();
+  } else {
     if(sub) sbSetSub(sub);
     ensureChars(sbPopulateDeployChars);
     if(!SB.enemies) sbLoadEnemyList();
@@ -2105,14 +2218,40 @@ function switchTab(tab,sub){
     sbPoll(1);
     requestAnimationFrame(sbDrawMap);
   }
-  if(CUR_TAB==='lab'){
-    if(sub) labSetSub(sub);
-    advEnsureChars();
-    if(LAB_SUB==='graft') grLoadState();
-    else advFetch();
+}
+function switchTab(tab,sub){
+  closeAllTips();
+  if(tab==='lab'){
+    CUR_TAB='sandbox';
+    var lsub=sub||LAB_SUB||'graft';
+    switchTab('sandbox','lab:'+lsub);
+    return;
+  }
+  CUR_TAB=tab||'battle';
+  document.querySelectorAll('.tab').forEach(function(e){
+    var isOn=(e.dataset.t===CUR_TAB);
+    e.classList.toggle('on',isOn);
+  });
+  ['battle','sandbox','rogue','ac','visual'].forEach(function(k){
+    var el=$('p_'+k);
+    if(el) el.style.display=(k===CUR_TAB)?'':'none';
+  });
+  var pm=PAGE_META[CUR_TAB]||['PRTS',CUR_TAB];
+  $('pc_page_tag').textContent=pm[0];
+  $('pc_page_title').textContent=pm[1];
+
+  if(CUR_TAB==='sandbox'){
+    if(sub && sub.indexOf('lab')===0){
+      var parts=sub.split(':');
+      sbSetView('lab',parts[1]||LAB_SUB);
+    } else {
+      sbSetView(SB_VIEW||'play',sub);
+    }
+  } else {
+    $('adv_entry').className='brand-ico chamfer-sm';
   }
   if(CUR_TAB==='rogue') loadRogue();
-  if(CUR_TAB==='ac') loadAC();
+  if(CUR_TAB==='ac') loadAC(); else acStopPoll();
   if(CUR_TAB==='visual'){
     if(sub) visSetSub(sub);
     loadSkinState();
@@ -2121,7 +2260,8 @@ function switchTab(tab,sub){
   window.scrollTo(0,0);
 }
 function toggleAdv(){
-  switchTab(CUR_TAB==='lab'?'battle':'lab');
+  if(CUR_TAB==='sandbox' && SB_VIEW==='lab') sbSetView('play');
+  else switchTab('sandbox','lab');
 }
 document.querySelectorAll('.tab').forEach(function(el){
   el.onclick=function(){switchTab(el.dataset.t)};
@@ -2498,6 +2638,159 @@ function sbPopulateDeployChars(){
   }
   if(hasCur) sel.value=cur;
   else if(sel.options.length) sel.selectedIndex=0;
+  sbOnDepCharChange(false);
+}
+function sbRenderDepSkins(ch,data){
+  var skSel=$('sb_dep_skin'); if(!skSel) return;
+  if(($('sb_dep_char')&&$('sb_dep_char').value)!==ch) return;
+  var prev=skSel.value;
+  skSel.innerHTML='';
+  var defOp=document.createElement('option');
+  defOp.value=''; defOp.textContent='默认皮肤（按精英阶段）';
+  skSel.appendChild(defOp);
+  var list=(data&&data.list)||[], cur=data&&data.cur;
+  var hasPrev=false;
+  list.forEach(function(s){
+    var op=document.createElement('option');
+    op.value=s.id||'';
+    var lbl=(s.name&&s.name!==s.id)?(s.name+' ('+s.id+')'):(s.id||'');
+    if(cur && cur===s.id) lbl+=' ★当前换肤';
+    op.textContent=lbl;
+    if(prev && prev===op.value) hasPrev=true;
+    skSel.appendChild(op);
+  });
+  skSel.value=hasPrev?prev:'';
+}
+function sbLoadDepSkins(ch){
+  var skSel=$('sb_dep_skin'); if(!skSel) return;
+  if(!ch){
+    skSel.innerHTML='<option value="">默认皮肤（按精英阶段）</option>';
+    SB._depSkinChar='';
+    return;
+  }
+  SB._depSkinChar=ch;
+  if(!SB.skinCache) SB.skinCache={};
+  if(SB.skinCache[ch]){ sbRenderDepSkins(ch,SB.skinCache[ch]); return; }
+  skSel.innerHTML='<option value="">默认皮肤（正在加载列表…）</option>';
+  var seq=(SB._depSkinSeq=(SB._depSkinSeq||0)+1);
+  gj('/api/skins?char='+encodeURIComponent(ch)).then(function(j){
+    if(j && Array.isArray(j.list)) SB.skinCache[ch]=j;
+    if(SB._depSkinSeq!==seq) return;
+    sbRenderDepSkins(ch,j||{list:[]});
+  }).catch(function(){
+    if(SB._depSkinSeq!==seq) return;
+    skSel.innerHTML='<option value="">默认皮肤（按精英阶段）</option>';
+  });
+}
+function sbRenderDepEquips(srcChar,data){
+  var eqSel=$('sb_dep_equip'); if(!eqSel) return;
+  var curSrc=SB._depEqCross ? ($('sb_dep_eq_src')?$('sb_dep_eq_src').value:'') : ($('sb_dep_char')?$('sb_dep_char').value:'');
+  if(curSrc!==srcChar) return;
+  var prev=eqSel.value;
+  eqSel.innerHTML='';
+  var defOp=document.createElement('option');
+  defOp.value=''; defOp.textContent='不穿戴 / 沿用改装规则';
+  eqSel.appendChild(defOp);
+  var list=(data&&data.equips)||[];
+  var hasPrev=false;
+  list.forEach(function(e){
+    var op=document.createElement('option');
+    op.value=e.id||'';
+    op.textContent=(e.type?('['+e.type+'] '):'')+(e.name||e.id);
+    if(prev && prev===op.value) hasPrev=true;
+    eqSel.appendChild(op);
+  });
+  if(!list.length){
+    var noneOp=document.createElement('option');
+    noneOp.value=''; noneOp.disabled=true; noneOp.textContent='该干员暂无可选战斗模组';
+    eqSel.appendChild(noneOp);
+  }
+  eqSel.value=hasPrev?prev:'';
+}
+function sbLoadDepEquips(srcChar){
+  var eqSel=$('sb_dep_equip'); if(!eqSel) return;
+  if(!srcChar){
+    eqSel.innerHTML='<option value="">不穿戴 / 沿用改装规则</option>';
+    SB._depEqChar='';
+    return;
+  }
+  SB._depEqChar=srcChar;
+  if(!SB.equipCache) SB.equipCache={};
+  if(SB.equipCache[srcChar]){ sbRenderDepEquips(srcChar,SB.equipCache[srcChar]); return; }
+  eqSel.innerHTML='<option value="">加载模组列表…</option>';
+  var seq=(SB._depEqSeq=(SB._depEqSeq||0)+1);
+  gj('/api/equips?char='+encodeURIComponent(srcChar)).then(function(j){
+    if(j && Array.isArray(j.equips)) SB.equipCache[srcChar]=j;
+    if(SB._depEqSeq!==seq) return;
+    sbRenderDepEquips(srcChar,j||{equips:[]});
+  }).catch(function(){
+    if(SB._depEqSeq!==seq) return;
+    eqSel.innerHTML='<option value="">不穿戴 / 沿用改装规则</option>';
+  });
+}
+function sbPopulateDepEqSrc(){
+  var sel=$('sb_dep_eq_src'); if(!sel||!CHARS) return;
+  var qv=($('sb_dep_eq_q')?$('sb_dep_eq_q').value:'').trim().toLowerCase(), cur=sel.value;
+  sel.innerHTML='';
+  var cnt=0, hasCur=false;
+  for(var i=0;i<CHARS.length && cnt<120;i++){
+    var c=CHARS[i], nm=c.name||c.id;
+    if(qv && nm.toLowerCase().indexOf(qv)<0 && c.id.toLowerCase().indexOf(qv)<0) continue;
+    var op=document.createElement('option'); op.value=c.id; op.textContent=nm+' ('+c.id+')';
+    if(c.id===cur) hasCur=true;
+    sel.appendChild(op); ++cnt;
+  }
+  if(hasCur) sel.value=cur;
+  else if(sel.options.length) sel.selectedIndex=0;
+  sbOnDepEqSrcChange();
+}
+function sbFilterDepEqSrc(){ sbPopulateDepEqSrc(); }
+function sbOnDepEqSrcChange(){
+  if(!SB._depEqCross) return;
+  var sel=$('sb_dep_eq_src'), ch=sel?sel.value:'';
+  var nm=(sel&&sel.selectedOptions&&sel.selectedOptions[0])?sel.selectedOptions[0].textContent:ch;
+  if($('sb_dep_eq_src_lbl')) $('sb_dep_eq_src_lbl').textContent='跨干员来源：'+(nm||'未选');
+  sbLoadDepEquips(ch);
+}
+function sbToggleDepCrossEquip(){
+  SB._depEqCross=!SB._depEqCross;
+  var btn=$('sb_dep_eq_cross_btn'), wrap=$('sb_dep_eq_cross_wrap'), lbl=$('sb_dep_eq_src_lbl');
+  if(btn) btn.className='pre'+(SB._depEqCross?' on':'');
+  if(wrap) wrap.style.display=SB._depEqCross?'':'none';
+  if(SB._depEqCross){
+    ensureChars(sbPopulateDepEqSrc);
+  } else {
+    if(lbl) lbl.textContent='来源：本干员';
+    var ch=$('sb_dep_char')?$('sb_dep_char').value:'';
+    sbLoadDepEquips(ch);
+  }
+}
+function sbJumpToTalentForDep(){
+  var sel=$('sb_dep_char'), ch=sel?sel.value:'';
+  var nm=ch;
+  if(CHARS){for(var i=0;i<CHARS.length;i++) if(CHARS[i].id===ch){nm=CHARS[i].name||ch;break;}}
+  sbSetView('lab','talent');
+  if(ch){
+    ADV_TR_TGT={id:ch,name:nm};
+    if($('adv_tr_tgt_sel')) $('adv_tr_tgt_sel').textContent=nm+' ('+ch+')';
+    EQ.tgt={id:ch,name:nm};
+    if($('eq_tgt_sel')) $('eq_tgt_sel').textContent=nm+' ('+ch+')';
+    GR.tgt={id:ch,name:nm};
+    if($('gr_tgt_sel')) $('gr_tgt_sel').textContent=nm+' ('+ch+')';
+  }
+}
+function sbOnDepCharChange(immediate){
+  var ch=$('sb_dep_char')?$('sb_dep_char').value:'';
+  var needSkin=!(ch===SB._depSkinChar && SB.skinCache && SB.skinCache[ch]);
+  var needEq=!SB._depEqCross && !(ch===SB._depEqChar && SB.equipCache && SB.equipCache[ch]);
+  if(!needSkin && !needEq) return;
+  if(SB._depSkinTimer){ clearTimeout(SB._depSkinTimer); SB._depSkinTimer=null; }
+  var run=function(){
+    if(needSkin) sbLoadDepSkins(ch);
+    if(needEq) sbLoadDepEquips(ch);
+  };
+  if(immediate || !ch) run();
+  else SB._depSkinTimer=setTimeout(function(){ SB._depSkinTimer=null; run(); },180);
 }
 function sbFilterDep(){ sbPopulateDeployChars(); }
 function sbOnDepPhase(){
@@ -2519,8 +2812,43 @@ function sbDuelCfgSend(p){
   if(typeof p.autoSk==='number') qs.push('autoSk='+p.autoSk);
   post('/api/sb/duel_cfg',qs.join('&')).then(function(r){return r.json()}).then(function(j){
     sbApplyState(j);
-    if(j.msg && typeof p.on!=='undefined') toast(j.msg);
+    if(j.msg && (typeof p.on!=='undefined'||typeof p.autoSk!=='undefined'||typeof p.initSp!=='undefined')) toast(j.msg);
   });
+}
+var SB_ASK_OPTS=[{b:1,l:'阵营1'},{b:2,l:'阵营2'},{b:3,l:'阵营3'},{b:4,l:'阵营4'}];
+function sbAutoSkMask(){
+  var m=(SB.duel&&typeof SB.duel.autoSk==='number')?SB.duel.autoSk:0x1E;
+  m=m|0; if(m<0) m=0; if(m>0x1F) m=0x1F;
+  return m;
+}
+function sbAutoSkChip(label,on,fn){
+  var b=document.createElement('button'); b.type='button';
+  b.className='pre'+(on?' on':'');
+  b.style.cssText='padding:4px 9px;font-size:11.5px';
+  b.textContent=label; b.onclick=fn;
+  return b;
+}
+function sbAutoSkRender(){
+  var bar=$('sb_duel_autosk_bar'); if(!bar) return;
+  var m=sbAutoSkMask();
+  if(SB._askSig===m && bar.childNodes.length) return;
+  SB._askSig=m;
+  bar.innerHTML='';
+  SB_ASK_OPTS.forEach(function(o){
+    var on=((m>>o.b)&1)!==0;
+    bar.appendChild(sbAutoSkChip(o.l,on,(function(bit){return function(){sbAutoSkToggle(bit);};})(o.b)));
+  });
+  bar.appendChild(sbAutoSkChip('全开',false,function(){sbAutoSkSet(0x1E);}));
+  bar.appendChild(sbAutoSkChip('全关',false,function(){sbAutoSkSet(0);}));
+}
+function sbAutoSkSet(mask){
+  if(!SB.duel) SB.duel={};
+  SB.duel.autoSk=mask|0;
+  sbAutoSkRender();
+  sbDuelCfgSend({autoSk:mask|0});
+}
+function sbAutoSkToggle(bit){
+  sbAutoSkSet(sbAutoSkMask()^(1<<bit));
 }
 function sbToggleDuel(){
   var nv=(SB.duel&&SB.duel.on)?0:1;
@@ -2532,10 +2860,12 @@ function sbSetDuelHpMul(v){
   if($('sb_duel_hpmul')) $('sb_duel_hpmul').value=String(v);
   sbDuelCfgSend({hpMul:v});
 }
+var SB_ACT_MSG={start:'对决已开始',prep:'已切换为备战停火（可调整阵营与四维）',
+                heal_reset:'已回满血与技力',clear_red:'已全员退赛并恢复原版状态'};
 function sbDuelAct(act){
   post('/api/sb/duel_act','action='+encodeURIComponent(act)).then(function(r){return r.json()}).then(function(j){
     sbApplyState(j);
-    toast(j.msg||'已执行操作');
+    toast(j.msg||SB_ACT_MSG[act]||'已执行操作');
     setTimeout(function(){sbPoll(0);},260);
     setTimeout(function(){sbPoll(0);},800);
   });
@@ -2543,7 +2873,7 @@ function sbDuelAct(act){
 function sbDuelSetTeam(uid,team){
   post('/api/sb/duel_team','uid='+uid+'&team='+team).then(function(r){return r.json()}).then(function(j){
     sbApplyState(j);
-    toast(j.msg||(team>0?('已设为红方·阵营'+team):'已退出擂台恢复蓝方'));
+    toast(j.msg||(team>0?('已加入阵营'+team):'已退出擂台（未参战）'));
     setTimeout(function(){sbPoll(0);},220);
   });
 }
@@ -2608,6 +2938,7 @@ function sbResetUnitStats(){
 function sbRenderDuelRoster(){
   var box=$('sb_duel_roster'); if(!box) return;
   var chars=SB.units.filter(function(u){return u.ch && !u.tok;});
+  chars.sort(function(a,b){return ((a.uid>>>0)-(b.uid>>>0));});
   if(!chars.length){
     if(SB._rosterSig!=='EMPTY'){
       SB._rosterSig='EMPTY';
@@ -2648,7 +2979,7 @@ function sbRenderDuelRoster(){
 
     var bar=document.createElement('div');
     bar.className='row'; bar.style.cssText='margin-top:6px;gap:4px;flex-wrap:wrap;justify-content:flex-start';
-    [{t:0,l:'蓝(退赛)'},{t:1,l:'阵营1'},{t:2,l:'阵营2'},{t:3,l:'阵营3'},{t:4,l:'阵营4'}].forEach(function(opt){
+    [{t:0,l:'退赛(蓝)'},{t:1,l:'阵营1'},{t:2,l:'阵营2'},{t:3,l:'阵营3'},{t:4,l:'阵营4'}].forEach(function(opt){
       var b=document.createElement('button'); b.type='button';
       var on=(fac===opt.t);
       b.className='pre';
@@ -2798,10 +3129,7 @@ function sbApplyState(j){
       if(el) el.className='pre prts-num'+(Math.abs((SB.duel.hpMul||5)-m)<0.05?' on':'');
     });
     if($('sb_duel_sp') && !isBusy('sb_duel_sp')) $('sb_duel_sp').value=String(typeof SB.duel.initSp==='number'?SB.duel.initSp:0);
-    if($('sb_duel_autosk') && !isBusy('sb_duel_autosk')){
-      var av=(typeof SB.duel.autoSk==='number')?(SB.duel.autoSk>0?1:0):1;
-      $('sb_duel_autosk').value=String(av);
-    }
+    sbAutoSkRender();
   }
   if(SB.statUid && $('sb_duel_stat_editor') && $('sb_duel_stat_editor').style.display!=='none'){
     var su=null;
@@ -2856,6 +3184,8 @@ function sbRenderSelected(){
     teamBtns=
       '<button class="btn '+(u.fac===1?'b-cy':'b-sec')+' b-xs" type="button" onclick="sbDuelSetTeam('+u.uid+',1)">阵营1</button>'+
       '<button class="btn '+(u.fac===2?'b-amb':'b-sec')+' b-xs" type="button" onclick="sbDuelSetTeam('+u.uid+',2)">阵营2</button>'+
+      '<button class="btn '+(u.fac===3?'b-cy':'b-sec')+' b-xs" type="button" onclick="sbDuelSetTeam('+u.uid+',3)">阵营3</button>'+
+      '<button class="btn '+(u.fac===4?'b-amb':'b-sec')+' b-xs" type="button" onclick="sbDuelSetTeam('+u.uid+',4)">阵营4</button>'+
       (u.fac>0?'<button class="btn b-sec b-xs" type="button" onclick="sbDuelSetTeam('+u.uid+',0)">退赛</button>':'')+
       '<button class="btn b-sec b-xs" type="button" onclick="sbOpenStatEditor('+u.uid+')">调四维</button>';
   }
@@ -2864,7 +3194,7 @@ function sbRenderSelected(){
     '<div class="row" style="gap:4px;flex:0 0 auto;flex-wrap:wrap">'+teamBtns+'<button class="btn b-sec b-xs" type="button" onclick="SB.selUid=0;sbRenderSelected();sbDrawMap()">取消</button></div></div>'+
     '<div class="sub prts-num" style="margin-top:4px"></div>'+
     (tags.length?'<div class="sub" style="margin-top:4px;color:var(--cy)">状态：'+tags.join(' · ')+'</div>':'');
-  var pfx=u.ch?(u.fac>0?('[红方·阵营'+u.fac+'] '):'[蓝方干员] '):(u.dum?'[木桩] ':'[敌] ');
+  var pfx=u.ch?(u.fac>0?('[阵营'+u.fac+'] '):'[未参战·蓝方] '):(u.dum?'[木桩] ':'[敌] ');
   box.querySelector('.name span').textContent=pfx+u.n;
   box.querySelector('.badge-pill').textContent='('+u.r+','+u.c+')';
   box.children[1].textContent='HP '+Math.round(u.hp)+'/'+Math.round(u.mhp)+(u.es>0?' · 盾 '+Math.round(u.es):'')+
@@ -3022,7 +3352,7 @@ function sbDrawMap(){
       ctx.strokeStyle='#FFFFFF'; ctx.lineWidth=2; ctx.stroke();
     } else if(u.ch && (u.fac>0||u.en)){
       ctx.beginPath(); ctx.arc(px,py,rad+2.5,0,Math.PI*2);
-      ctx.strokeStyle='rgba(255,77,79,0.92)'; ctx.lineWidth=1.5; ctx.stroke();
+      ctx.strokeStyle=(u.fac>=1&&u.fac<=4)?SB_FAC_COL[u.fac]:'rgba(255,77,79,0.92)'; ctx.lineWidth=1.5; ctx.stroke();
     }
     ctx.beginPath(); ctx.arc(px,py,rad,0,Math.PI*2);
     ctx.fillStyle=col; ctx.fill();
@@ -3042,7 +3372,7 @@ function sbDrawMap(){
     var bw=Math.round(rad*2.3), bh=3, bx=Math.round(px-bw/2), by=Math.round(py-rad-6);
     ctx.fillStyle='rgba(0,0,0,0.82)'; ctx.fillRect(bx,by,bw,bh);
     var hpPct=u.mhp>0?Math.max(0,Math.min(1,u.hp/u.mhp)):1;
-    ctx.fillStyle=u.en?'#EF4444':'#22C55E'; ctx.fillRect(bx,by,Math.round(bw*hpPct),bh);
+    ctx.fillStyle=(u.ch&&u.fac>=1&&u.fac<=4)?SB_FAC_COL[u.fac]:(u.en?'#EF4444':'#22C55E'); ctx.fillRect(bx,by,Math.round(bw*hpPct),bh);
     if(u.es>0){ ctx.fillStyle='#FFFFFF'; ctx.fillRect(bx,by-3,bw,2); }
     // 高对比度圆角铭牌短名（同格 2 单位时第 2 个单位铭牌放血条上方，避免相互压字）
     if(cell>=24){
@@ -3114,9 +3444,14 @@ $('sb_canvas').onclick=function(e){
     var skLv=$('sb_dep_sklvl')?$('sb_dep_sklvl').value:'10';
     var dir=$('sb_dep_dir').value||'1';
     var team=$('sb_dep_team')?$('sb_dep_team').value:'0';
+    var skin=$('sb_dep_skin')?$('sb_dep_skin').value:'';
+    var eq=$('sb_dep_equip')?$('sb_dep_equip').value:'';
+    var eqLv=$('sb_dep_eqlv')?$('sb_dep_eqlv').value:'3';
     post('/api/sb/deploy_char',
       'char='+encodeURIComponent(ch)+'&phase='+ph+'&level='+lv+'&pot='+pot+
-      '&skill='+sk+'&skillLvl='+skLv+'&row='+row+'&col='+col+'&dir='+dir+'&team='+team)
+      '&skill='+sk+'&skillLvl='+skLv+'&row='+row+'&col='+col+'&dir='+dir+'&team='+team+
+      (skin?('&skin='+encodeURIComponent(skin)):'')+
+      (eq?('&equip='+encodeURIComponent(eq)+'&equipLv='+encodeURIComponent(eqLv)):''))
       .then(function(r){return r.json()}).then(function(j){
         sbApplyState(j);
         toast(j.msg||('正在部署 '+ch+' @ ('+row+','+col+')'));
@@ -3411,8 +3746,9 @@ function openSkins(id,name){
 $('charq').oninput=function(){ensureChars(renderChars)};
 $('char_clr').onclick=function(){$('charq').value='';renderChars();$('charq').focus()};
 
-/* ==================== 干员改装实验室（技能缝合 / 天赋 / 范围 / 卡组） ==================== */
+/* ==================== 干员改装实验室（技能缝合 / 天赋 / 跨干员模组 / 范围 / 卡组） ==================== */
 var GR={graftOn:0,tgt:null,src:null,skills:[]};
+var EQ={equipOn:0,tgt:null,src:null,equips:[]};
 
 function labSetSub(s){
   closeAllTips();
@@ -3420,10 +3756,11 @@ function labSetSub(s){
   document.querySelectorAll('#lab_subnav button').forEach(function(b){
     b.className=(b.dataset.l===LAB_SUB)?'on':'';
   });
-  ['graft','talent','range','deck'].forEach(function(k){
-    $('lab_p_'+k).style.display=(k===LAB_SUB)?'':'none';
+  ['graft','talent','equip','range','deck'].forEach(function(k){
+    var el=$('lab_p_'+k);
+    if(el) el.style.display=(k===LAB_SUB)?'':'none';
   });
-  if(LAB_SUB==='graft') grLoadState();
+  if(LAB_SUB==='graft'||LAB_SUB==='equip') grLoadState();
   else advFetch();
 }
 function grLoadState(){
@@ -3433,25 +3770,112 @@ function grLoadState(){
 function grRender(j){
   if(!j) return;
   GR.graftOn=j.graftOn?1:0;
-  $('sw_gr_on').className='sw lg green'+(GR.graftOn?' on':'');
+  if($('sw_gr_on')) $('sw_gr_on').className='sw lg green'+(GR.graftOn?' on':'');
 
   var gr=j.graftRules||[], gbox=$('gr_rules');
-  $('gr_rule_cnt').textContent=gr.length+' 项';
-  gbox.innerHTML='';
-  if(!gr.length){
-    gbox.innerHTML='<div class="sub" style="padding:8px 0">暂无规则，请在左侧选择目标干员与来源干员技能并添加</div>';
-  } else {
-    gr.forEach(function(r){
-      var row=document.createElement('div'); row.className='adv-tr-rule';
-      row.innerHTML='<div class="adv-tr-rmain"><div class="adv-tr-rtitle"></div><div class="adv-tr-rsub"></div></div><button class="btn b-danger-soft b-sm" type="button">删除</button>';
-      row.firstChild.firstChild.textContent=(r.tgtNm||r.tgt)+' ← '+(r.srcNm||r.src)+' 技能'+(r.sIdx+1);
-      row.firstChild.lastChild.textContent=r.sId+' · Lv'+r.lvl+(r.inf?' · 永续':'');
-      row.lastChild.onclick=(function(idx){return function(){
-        post('/api/graft/skill_cfg','action=del&idx='+idx).then(function(rs){return rs.json()}).then(grRender);
-      }})(r.idx);
-      gbox.appendChild(row);
+  if($('gr_rule_cnt')) $('gr_rule_cnt').textContent=gr.length+' 项';
+  if(gbox){
+    gbox.innerHTML='';
+    if(!gr.length){
+      gbox.innerHTML='<div class="sub" style="padding:8px 0">暂无规则，请在左侧选择目标干员与来源干员技能并添加</div>';
+    } else {
+      gr.forEach(function(r){
+        var row=document.createElement('div'); row.className='adv-tr-rule';
+        row.innerHTML='<div class="adv-tr-rmain"><div class="adv-tr-rtitle"></div><div class="adv-tr-rsub"></div></div><button class="btn b-danger-soft b-sm" type="button">删除</button>';
+        row.firstChild.firstChild.textContent=(r.tgtNm||r.tgt)+' ← '+(r.srcNm||r.src)+' 技能'+(r.sIdx+1);
+        row.firstChild.lastChild.textContent=r.sId+' · Lv'+r.lvl+(r.inf?' · 永续':'');
+        row.lastChild.onclick=(function(idx){return function(){
+          post('/api/graft/skill_cfg','action=del&idx='+idx).then(function(rs){return rs.json()}).then(grRender);
+        }})(r.idx);
+        gbox.appendChild(row);
+      });
+    }
+  }
+
+  EQ.equipOn=j.equipOn?1:0;
+  if($('sw_eq_on')) $('sw_eq_on').className='sw lg green'+(EQ.equipOn?' on':'');
+  var er=j.equipRules||[], ebox=$('eq_rules');
+  if($('eq_rule_cnt')) $('eq_rule_cnt').textContent=er.length+' 项';
+  if(ebox){
+    ebox.innerHTML='';
+    if(!er.length){
+      ebox.innerHTML='<div class="sub" style="padding:8px 0">暂无模组规则，请在左侧选择目标干员与来源干员模组并添加</div>';
+    } else {
+      er.forEach(function(r){
+        var row=document.createElement('div'); row.className='adv-tr-rule';
+        row.innerHTML='<div class="adv-tr-rmain"><div class="adv-tr-rtitle"></div><div class="adv-tr-rsub"></div></div><button class="btn b-danger-soft b-sm" type="button">删除</button>';
+        var ownTxt=(r.own && r.own!==r.tgt)?('（来自 '+(r.ownNm||r.own)+'）'):'（本干员）';
+        row.firstChild.firstChild.textContent=(r.tgtNm||r.tgt)+' ← '+(r.eqType?('['+r.eqType+'] '):'')+(r.eqNm||r.eqId)+' Lv'+r.lv;
+        row.firstChild.lastChild.textContent=r.eqId+' '+ownTxt;
+        row.lastChild.onclick=(function(idx){return function(){
+          post('/api/graft/equip_cfg','action=del&idx='+idx).then(function(rs){return rs.json()}).then(grRender);
+        }})(r.idx);
+        ebox.appendChild(row);
+      });
+    }
+  }
+}
+function eqFilterOp(which){
+  var qv=($('eq_'+which+'_q').value||'').trim().toLowerCase(), box=$('eq_'+which+'_cand');
+  box.innerHTML='';
+  if(!CHARS||!CHARS.length){box.innerHTML='<span class="sub">加载全干员表…</span>';advEnsureChars(function(){eqFilterOp(which)});return;}
+  if(!qv){box.innerHTML='<span class="sub">键入干员中文名或代号快速筛选</span>';return;}
+  var cur=which==='tgt'?EQ.tgt:EQ.src, n=0;
+  for(var i=0;i<CHARS.length && n<12;i++){
+    var c=CHARS[i], nm=c.name||c.id;
+    if(nm.toLowerCase().indexOf(qv)<0 && c.id.toLowerCase().indexOf(qv)<0) continue;
+    var b=document.createElement('button'); b.type='button'; b.className='adv-tr-chip'+(cur&&cur.id===c.id?' on':'');
+    b.textContent=nm;
+    b.onclick=(function(w,cc){return function(){eqPickOp(w,cc.id,cc.name||cc.id)}})(which,c);
+    box.appendChild(b); ++n;
+  }
+  if(!n) box.innerHTML='<span class="sub">无匹配干员</span>';
+}
+function eqPickOp(which,id,name){
+  if(which==='tgt'){ EQ.tgt={id:id,name:name}; $('eq_tgt_sel').textContent=name+' ('+id+')'; }
+  else {
+    EQ.src={id:id,name:name}; $('eq_src_sel').textContent=name+' ('+id+')';
+    var sel=$('eq_sel'); sel.innerHTML='<option value="">读取模组中…</option>';
+    gj('/api/equips?char='+encodeURIComponent(id)).then(function(j){
+      EQ.equips=(j&&j.equips)||[];
+      sel.innerHTML='';
+      if(!EQ.equips.length){
+        var op0=document.createElement('option'); op0.value=''; op0.textContent='该干员暂无可选战斗模组';
+        sel.appendChild(op0);
+      } else {
+        EQ.equips.forEach(function(e){
+          var op=document.createElement('option'); op.value=e.id;
+          op.textContent=(e.type?('['+e.type+'] '):'')+(e.name||e.id)+' (满'+e.maxLv+'级)';
+          sel.appendChild(op);
+        });
+      }
+    }).catch(function(){
+      EQ.equips=[]; sel.innerHTML='<option value="">读取模组失败，请重试</option>';
     });
   }
+  eqFilterOp(which);
+}
+function eqToggleOn(){
+  post('/api/graft/equip_cfg','on='+(EQ.equipOn?0:1)).then(function(r){return r.json()}).then(function(j){
+    grRender(j); toast(j.equipOn?'跨干员模组改装已开启':'跨干员模组改装已关闭');
+  });
+}
+function eqAddRule(){
+  if(!EQ.tgt){toast('请先选择目标干员');return}
+  if(!EQ.src){toast('请先选择模组来源干员');return}
+  var eqId=$('eq_sel')?$('eq_sel').value:'';
+  if(!eqId){toast('请选择模组');return}
+  var lv=$('eq_lv')?$('eq_lv').value:'3';
+  var body='action=add&target='+encodeURIComponent(EQ.tgt.id)+'&equipId='+encodeURIComponent(eqId)+
+    '&lv='+encodeURIComponent(lv)+'&owner='+encodeURIComponent(EQ.src.id);
+  post('/api/graft/equip_cfg',body).then(function(r){return r.json()}).then(function(j){
+    grRender(j); toast('已保存跨干员模组规则');
+  });
+}
+function eqClearRules(){
+  post('/api/graft/equip_cfg','action=clear').then(function(r){return r.json()}).then(function(j){
+    grRender(j); toast('已清空模组改装规则');
+  });
 }
 function grFilterOp(which){
   var qv=($('gr_'+which+'_q').value||'').trim().toLowerCase(), box=$('gr_'+which+'_cand');
@@ -3731,10 +4155,176 @@ function rkClearTopic(){if(!RK.curTopic)return;post('/api/rogue/clear','topic='+
 
 /* ==================== 卫戍协议 ==================== */
 var THEME_ON=0, THEME_COLORS=['#00D8FF','#FFB800','#22C55E','#FF4D4F'], BOND={v:1,at:0,timer:null};
+var AC_BONDS=[], AC_BOND_OVRN=0, AC_IN_BATTLE=0, AC_BOND_TIMER=null, AC_BOND_BUSY=0, AC_BOND_SIG='', AC_BOND_DOM={}, AC_BOND_DRAFT={};
 function themeState(){gj('/api/status').then(function(j){THEME_ON=j.themeOn?1:0;$('sw_theme').className='sw lg green'+(THEME_ON?' on':'');});}
 function toggleTheme(){var v=THEME_ON?0:1;post('/api/ac_theme_on','on='+v).then(function(){THEME_ON=v;themeState();toast(v?'主题覆写已开启':'主题覆写已关闭')});}
 $('sw_theme').onclick=toggleTheme;
-function loadAC(){themeState();acFetch(0);loadBondBoost()}
+function acStopPoll(){if(AC_BOND_TIMER){clearInterval(AC_BOND_TIMER);AC_BOND_TIMER=null;}}
+function acStartPoll(){
+  acStopPoll();
+  AC_BOND_TIMER=setInterval(function(){
+    if(CUR_TAB!=='ac'||document.hidden||AC_BOND_BUSY) return;
+    acBondPullOnce(false);
+  },1800);
+}
+function loadAC(){themeState();acFetch(0);acBondRefresh(false);acStartPoll();}
+function acUpdateBondHeader(){
+  if($('ac_bond_ovr_cnt')) $('ac_bond_ovr_cnt').textContent='偏移 '+AC_BOND_OVRN+' 项';
+  var actN=0;
+  for(var i=0;i<AC_BONDS.length;++i) if(AC_BONDS[i].active) ++actN;
+  if($('ac_bond_act_cnt')) $('ac_bond_act_cnt').textContent='('+actN+'/'+AC_BONDS.length+')';
+  var st=$('ac_bond_state');
+  if(st){
+    if(!AC_BONDS.length){
+      st.textContent='未进局';
+      st.style.cssText='font-size:11px';
+    } else if(AC_IN_BATTLE){
+      st.textContent='战斗中 · 实时同步';
+      st.style.cssText='font-size:11px;border-color:rgba(34,197,94,.55);color:#86EFAC;background:rgba(34,197,94,.16)';
+    } else {
+      st.textContent='准备期 · 请进战后修改';
+      st.style.cssText='font-size:11px;border-color:rgba(255,184,0,.55);color:#FCD34D;background:rgba(255,184,0,.14)';
+    }
+  }
+}
+function acBondApplyJson(j){
+  if(!j) return;
+  if(j.boost){
+    BOND.v=bondClamp(j.boost);
+    if(!isBusy('bondBoostNum')) $('bondBoostNum').value=BOND.v;
+    paintBond();
+  }
+  AC_BONDS=Array.isArray(j.bonds)?j.bonds:[];
+  AC_BOND_OVRN=j.ovrN||0;
+  AC_IN_BATTLE=j.inBattle?1:0;
+  acUpdateBondHeader();
+  acRenderBonds(false);
+}
+function acBondPullOnce(notify){
+  if(AC_BOND_BUSY) return;
+  AC_BOND_BUSY=1;
+  gj('/api/ac_bond').then(function(j){
+    AC_BOND_BUSY=0;
+    acBondApplyJson(j);
+    if(notify) toast(AC_BONDS.length?('已读取 '+AC_BONDS.length+' 条盟约'):'未读取到盟约（请先进入卫戍对局）');
+  }).catch(function(){AC_BOND_BUSY=0;});
+}
+function acBondRefresh(notify){
+  // /api/ac_bond 先触发一次后台采样并返回缓存，约 320ms 后再拉一次即可拿到最新结果
+  gj('/api/ac_bond').then(function(j){
+    acBondApplyJson(j);
+    setTimeout(function(){ acBondPullOnce(notify); },320);
+  }).catch(function(){});
+}
+function acRenderBonds(forceRebuild){
+  var box=$('ac_bond_list'); if(!box) return;
+  var onlyAct=!!($('ac_bond_only_act')&&$('ac_bond_only_act').checked);
+  var list=AC_BONDS.filter(function(b){
+    if(onlyAct && !b.active) return false;
+    return true;
+  }).slice().sort(function(a,b){
+    var aa=a.active?1:0, ba=b.active?1:0;
+    if(aa!==ba) return ba-aa;
+    var ao=(a.ovrP||a.ovrT)?1:0, bo=(b.ovrP||b.ovrT)?1:0;
+    if(ao!==bo) return bo-ao;
+    return (a.id||'').localeCompare(b.id||'');
+  });
+
+  if(!list.length){
+    AC_BOND_SIG=''; AC_BOND_DOM={};
+    box.innerHTML='<div class="sub" style="padding:12px 0;text-align:center;grid-column:1/-1">'+(AC_BONDS.length?'当前无已激活的盟约（可取消右侧「仅显示已激活」查看全部）':'进入卫戍对局后自动同步全部盟约（建议进入战斗后再修改）')+'</div>';
+    return;
+  }
+
+  var sig=(onlyAct?'1':'0')+'|'+list.map(function(b){return b.id+':'+(b.active?1:0)+':'+(b.dP||0)+':'+(b.dT||0);}).join(',');
+  if(!forceRebuild && sig===AC_BOND_SIG){
+    for(var i=0;i<list.length;++i){
+      var b=list[i], dom=AC_BOND_DOM[b.id];
+      if(!dom) { forceRebuild=true; break; }
+      dom.sub.textContent=b.id+' · 总 '+b.total+'（永久 '+b.persist+' + 临时 '+b.tmp+'）';
+      if(document.activeElement!==dom.inpP && !AC_BOND_DRAFT[b.id+'|p']) dom.inpP.value=String(b.persist||0);
+      if(document.activeElement!==dom.inpT && !AC_BOND_DRAFT[b.id+'|t']) dom.inpT.value=String(b.tmp||0);
+    }
+    if(!forceRebuild) return;
+  }
+
+  AC_BOND_SIG=sig;
+  AC_BOND_DOM={};
+  box.innerHTML='';
+  list.forEach(function(b){
+    var ovr=!!(b.ovrP||b.ovrT);
+    var card=document.createElement('div');
+    card.style.cssText='padding:9px 10px;border-radius:10px;background:var(--s2);border:1px solid '+(ovr?'var(--cy)':(b.active?'rgba(34,197,94,.4)':'var(--line)'));
+    var hdr=document.createElement('div');
+    hdr.className='row'; hdr.style.cssText='gap:6px;align-items:center';
+    hdr.innerHTML='<div style="min-width:0;flex:1"><div style="font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div><div class="sub prts-num" style="font-size:11px;margin-top:2px"></div></div><div class="row" style="gap:4px;flex:0 0 auto"></div>';
+    hdr.firstChild.firstChild.textContent=b.name||b.id;
+    var subEl=hdr.firstChild.lastChild;
+    subEl.textContent=b.id+' · 总 '+b.total+'（永久 '+b.persist+' + 临时 '+b.tmp+'）';
+    var tags=hdr.lastChild;
+    var tAct=document.createElement('span');
+    tAct.className='badge prts-num';
+    tAct.style.cssText='font-size:10.5px;padding:2px 6px;min-width:auto;'+(b.active?'border-color:rgba(34,197,94,.5);color:#86EFAC;background:rgba(34,197,94,.14)':'');
+    tAct.textContent=b.active?'已激活':'未激活';
+    tags.appendChild(tAct);
+    if(ovr){
+      var dP=b.dP||0, dT=b.dT||0, fmt=function(x){return (x>0?'+':'')+x;};
+      var tOv=document.createElement('span');
+      tOv.className='badge on prts-num'; tOv.style.cssText='font-size:10.5px;padding:2px 6px;min-width:auto';
+      tOv.textContent='偏移 '+(dP&&dT?(fmt(dP)+'/'+fmt(dT)):(dP?('永'+fmt(dP)):('临'+fmt(dT))));
+      tags.appendChild(tOv);
+    }
+    var ctrl=document.createElement('div');
+    ctrl.className='row'; ctrl.style.cssText='gap:6px;margin-top:7px;align-items:flex-end';
+    ctrl.innerHTML=
+      '<div class="adv-fld" style="flex:1"><label style="font-size:10.5px">永久层数</label><input type="number" class="prts-num" min="0" max="999" step="1" style="padding:5px 7px;font-size:12.5px"></div>'+
+      '<div class="adv-fld" style="flex:1"><label style="font-size:10.5px">临时层数</label><input type="number" class="prts-num" min="0" max="999" step="1" style="padding:5px 7px;font-size:12.5px"></div>'+
+      '<button class="btn b-cy b-sm" type="button" style="flex:0 0 auto;padding:6px 11px">应用</button>';
+    var inpP=ctrl.children[0].querySelector('input'), inpT=ctrl.children[1].querySelector('input');
+    inpP.value=(AC_BOND_DRAFT[b.id+'|p']!==undefined)?AC_BOND_DRAFT[b.id+'|p']:String(b.persist||0);
+    inpT.value=(AC_BOND_DRAFT[b.id+'|t']!==undefined)?AC_BOND_DRAFT[b.id+'|t']:String(b.tmp||0);
+    inpP.oninput=(function(bid,el){return function(){AC_BOND_DRAFT[bid+'|p']=el.value;};})(b.id,inpP);
+    inpT.oninput=(function(bid,el){return function(){AC_BOND_DRAFT[bid+'|t']=el.value;};})(b.id,inpT);
+    ctrl.children[2].onclick=(function(bid,bnm,ip,it){
+      return function(){
+        var pv=Math.max(0,Math.min(999,parseInt(ip.value)||0));
+        var tv=Math.max(0,Math.min(999,parseInt(it.value)||0));
+        ip.value=String(pv); it.value=String(tv);
+        delete AC_BOND_DRAFT[bid+'|p']; delete AC_BOND_DRAFT[bid+'|t'];
+        post('/api/ac_bond_set','bond='+encodeURIComponent(bid)+'&persist='+pv+'&tmp='+tv).then(function(){
+          toast((bnm||bid)+'：已调整至 永久 '+pv+' + 临时 '+tv+(AC_IN_BATTLE?'（差值生效，不锁死数值）':'（当前为准备期，建议进战后再改）'));
+          setTimeout(function(){acBondRefresh(false);},320);
+        });
+      };
+    })(b.id,b.name,inpP,inpT);
+    if(ovr){
+      var btnR=document.createElement('button');
+      btnR.type='button'; btnR.className='btn b-sec b-sm'; btnR.style.cssText='flex:0 0 auto;padding:6px 9px';
+      btnR.textContent='还原';
+      btnR.onclick=(function(bid,bnm){
+        return function(){
+          delete AC_BOND_DRAFT[bid+'|p']; delete AC_BOND_DRAFT[bid+'|t'];
+          post('/api/ac_bond_set','bond='+encodeURIComponent(bid)+'&clear=1').then(function(){
+            toast('已还原 '+(bnm||bid));
+            setTimeout(function(){acBondRefresh(false);},320);
+          });
+        };
+      })(b.id,b.name);
+      ctrl.appendChild(btnR);
+    }
+    card.appendChild(hdr);
+    card.appendChild(ctrl);
+    box.appendChild(card);
+    AC_BOND_DOM[b.id]={sub:subEl,inpP:inpP,inpT:inpT};
+  });
+}
+function acBondClearAll(){
+  AC_BOND_DRAFT={};
+  post('/api/ac_bond_set','clear=1').then(function(){
+    toast('已清除全部盟约层数偏移并还原');
+    setTimeout(function(){acBondRefresh(false);},320);
+  });
+}
 function acFetch(tryN){
   gj('/api/ac_themes').then(function(j){
     var list=(j&&j.list)||[], box=$('acbox');
@@ -3889,6 +4479,10 @@ function advRender(j){
     row.innerHTML='<div class="adv-tr-rmain"><div class="adv-tr-rtitle"></div><div class="adv-tr-rsub"><span></span></div></div><button class="btn b-danger-soft b-sm" type="button" style="flex:0 0 auto;padding:5px 10px">删除</button>';
     row.firstChild.firstChild.textContent=(r.targetName||r.target)+' ← '+(r.srcName||r.src)+' · '+(r.talentName||(r.idx<0?'全部天赋':'天赋'+(r.idx+1)));
     row.firstChild.lastChild.firstChild.textContent=r.target+' ← '+r.src;
+    var repTag=document.createElement('span'); repTag.className='adv-chip';
+    var repV=(typeof r.rep==='number')?r.rep:-1;
+    repTag.textContent=(repV===-2)?'替换全天赋':(repV>=0?('替换天赋'+(repV+1)):'追加保留');
+    row.firstChild.lastChild.appendChild(repTag);
     if(r.token){var b=document.createElement('span');b.className='adv-unit';b.textContent='含召唤物';row.firstChild.lastChild.appendChild(b);}
     row.lastChild.onclick=(function(idx){return function(){advDelTalentRule(idx,0)}})(r.i);
     rbox.appendChild(row);
@@ -3948,7 +4542,8 @@ function advRenderTalentDesc(){
 function advAddTalentRule(){
   if(!ADV_TR_TGT||!ADV_TR_TGT.id){toast('请先选择目标干员');return}
   if(!ADV_TR_SRC||!ADV_TR_SRC.id){toast('请先选择来源干员');return}
-  var body='target='+encodeURIComponent(ADV_TR_TGT.id)+'&src='+encodeURIComponent(ADV_TR_SRC.id)+'&idx='+encodeURIComponent($('adv_tr_talent').value||'-1');
+  var rep=$('adv_tr_rep')?$('adv_tr_rep').value:'-1';
+  var body='target='+encodeURIComponent(ADV_TR_TGT.id)+'&src='+encodeURIComponent(ADV_TR_SRC.id)+'&idx='+encodeURIComponent($('adv_tr_talent').value||'-1')+'&rep='+encodeURIComponent(rep);
   post('/api/adv/talent_rule_add',body).then(function(r){return r.json()}).then(function(j){advRender(j);toast('已添加并保存天赋规则');}).catch(function(){toast('添加失败')});
 }
 function advDelTalentRule(idx,clearAll){
@@ -4033,12 +4628,13 @@ var INFO_TIPS={
   bt_res:'<b>法术抗性：</b>直接覆盖我方单位法抗面板（0 ~ 100），100 为法伤减免上限。',
   sb_main:'<div style="margin-bottom:4px"><b>PRTS 战术沙盒：</b>集成实时态势小地图、累计伤害与治疗记录、木桩打桩与词条/剥离控制。</div><div>配合顶部「子弹时间 / 冻结 + 单帧步进」可精确抓拍出伤轴与机制交互。</div>',
   sb_map:'<div style="margin-bottom:4px"><b>交互式小地图：</b>实时绘制高低台、红蓝门及各阵营干员/敌方的位置、血量、护盾与朝向，方框标示当前选中格。</div><div>「点格放干员」支持全图鉴任意干员与自定义练度（精0~2、等级、潜能、技能等级、指定阵营），无需带入编队即可点击地图直接部署。</div>',
-  sb_duel:'<div style="margin-bottom:4px"><b>干员斗蛐蛐：</b>将选中的参战干员统一变为红方（仅红血条、小人不变红），手动划分至阵营1~4即可实现 1v1 / NvN / 多方红方互殴，召唤物会自动继承宿主阵营。</div><div><b>操作流程：</b>先在备战停火下部署站位、分配阵营并通过「调数值」设定各单位 HP/攻/防/抗与全局血量倍率，确认无误后点击「开始对决」开打。</div>',
+  sb_duel:'<div style="margin-bottom:4px"><b>干员斗蛐蛐：</b>所有参战干员底层保持原生蓝方（彻底避免切红方导致再部署/形态切换/阵营天赋失效），游戏内按阵营1~4分别显示红/橙/绿/紫血条并跨阵营互打，同阵营互奶/增益，未参战干员与原生敌人全部旁观隔离，召唤物自动继承宿主阵营与血条颜色。</div><div><b>操作流程：</b>先在备战停火下部署站位、分配阵营并通过「调数值」设定各单位 HP/攻/防/抗与全局血量倍率，确认无误后点击「开始对决」开打。</div>',
   sb_dps:'<div style="margin-bottom:4px"><b>伤害与治疗记录：</b>累计追踪每一次进出 HP/EP 伤害与治疗，按物理/法术/真实/元素颜色分段显示占比。</div><div>支持切换总伤害、总治疗与总承伤排行。</div>',
   sb_dummy:'<div style="margin-bottom:4px"><b>刷怪与打桩：</b>在右侧统一选择怪物模型（本关已预加载或全图鉴），并切换「固定打桩木桩」或「原版行为怪物」。</div><div>木桩默认静止、零攻击、免推拉且可半血自动补满；切换左侧小地图为「点格投放怪物」可点击格子直接投放。</div>',
   sb_buff:'<div style="margin-bottom:4px"><b>词条注入与剥离：</b>支持隐匿/迷彩/庇护/无敌/锁血/免控霸体/阻挡/屏障及控制状态；「攻击转真伤」会跳过敌方双抗计算。</div><div>「剥离敌人减伤」会清空敌方屏障、移除护盾/无敌/庇护 Buff 并强行穿透伤害屏蔽。</div>',
-  lab_graft:'<div style="margin-bottom:4px"><b>跨干员技能缝合：</b>在进战预处理阶段把来源干员的技能包绑定至目标干员，支持自动补充伴生召唤物预加载。</div><div><b>兼容边界：</b>依赖独特状态机/切形态动画的技能（如部分变身切换型技能）可能因接收者动画机差异表现为动作省略或部分机制失效。</div>',
-  adv_tal:'<b>复制天赋：</b>局外持久保存，支持跨干员叠加多名来源干员的天赋与召唤物组件。',
+  lab_graft:'<div style="margin-bottom:4px"><b>跨干员技能缝合：</b>把来源干员的技能包绑定至目标干员（编队进战与控制台点格放干员均生效），支持自动补充伴生召唤物预加载。</div><div><b>兼容边界：</b>依赖独特状态机/切形态动画的技能（如部分变身切换型技能）可能因接收者动画机差异表现为动作省略或部分机制失效。</div>',
+  lab_equip:'<div style="margin-bottom:4px"><b>跨干员模组改装：</b>给目标干员装备自身或任意其他干员的 1~3 级模组，完整继承属性面板、特性与模组天赋（含无独立预制体的 TALENT_DATA_ONLY 自动跨干员重绑）。</div><div>编队进战与控制台「点格放干员」均生效；点格放干员单独选了模组时以单次选择为准。</div>',
+  adv_tal:'<b>天赋替换 / 复制：</b>局外持久保存，支持「追加保留原天赋」或「替换目标第1/2/3/全部原天赋」，编队进战与控制台点格部署均自动预加载来源预制体与伴生召唤物。',
   adv_deck:'<b>本局卡组：</b>进入战斗后扫描在手待部署与场上干员，选定后供拖放换技能与 Blackboard 编辑。',
   adv_drag:'<b>拖放换技能：</b>开启后将选定干员拖入战场时自动替换为下方指定技能。',
   adv_bb:'<b>数值编辑：</b>读写选中技能或天赋的技力参数与 Blackboard 词条，部分初始化词条需撤退重部署生效。',
@@ -4048,6 +4644,7 @@ var INFO_TIPS={
   rk_sel:'<b>已注入清单：</b>普通藏品支持 1~99 层叠加；带「由滑块控制」标识的藏品层数随上方资源实时换算。',
   ac_theme:'<b>卫戍主题：</b>本地解锁并切换任意棋盘主题，若清单为空请先进入一次卫戍界面再点刷新。',
   ac_bond:'<b>盟约增幅：</b>实时放大卫戍局内每次获取的盟约层数倍率。',
+  ac_bond_set:'<div style="margin-bottom:4px"><b>指定盟约层数（借原生触发真实保存 + 不锁死数值）：</b>修改后先按差值写入本地 <code>GarrisonBond</code>（绝不伪造异常网络包，不会触发判负），战斗内该盟约只要<b>正常触发任意一次叠层</b>，游戏原生的 <code>AddBondStackCount</code> 就会用真实棋子与合法增量将最新的 <code>totalCount</code> 真实上报并保存到服务端（包括远见发金币、999 上限也已自动处理）。</div><div style="margin-bottom:4px"><b>未触发前跨回合兜底：</b>若本回合修改后未触发过该盟约的战中叠层，<code>DataConverter.Refresh</code> 钩子会在战后切准备期与开战刷新时自动叠加永久偏移；一旦某次战斗中借原生触发写入服务端，本地待叠加偏移会自动清零，绝不重复叠加。</div><div>停留在卫戍页时每 1.8 秒轻量同步一次，切走页面自动停止；点「还原」或「清除全部偏移」可立即撤回尚未写入服务端的本地偏移。</div>',
   sk_main:'<b>干员时装：</b>无需购买或解锁即可本地预览与实战生效，自动持久化保存。',
   vis_home:'<div style="margin-bottom:4px"><b>主界面场景与 UI 主题：</b>点击列表任意背景或 UI 主题即可在主界面热切换并持久化保存。</div><div>开启「游戏内预览解锁」后，方舟原生主界面更换菜单也会显示全部锁定位供直接预览。</div>',
   vis_fps:'<b>高帧率解锁：</b>关闭垂直同步并向 Unity 写入目标帧率上限（30 ~ 360 或 0 无上限），适合高刷显示器体验丝滑动画与操作。'

@@ -344,11 +344,26 @@ static void HandleRequest(SOCKET s, const char *method, const char *path, const 
     }
     if (!strcmp(path, "/api/ac_bond_set"))
     {
-        char bid[40] = { 0 }, nn[16] = { 0 }, tm[8] = { 0 };
-        if (!GetParam(body, "bond", bid, sizeof(bid))) GetParam(query, "bond", bid, sizeof(bid));
-        if (!GetParam(body, "n", nn, sizeof(nn)))      GetParam(query, "n", nn, sizeof(nn));
-        if (!GetParam(body, "tmp", tm, sizeof(tm)))    GetParam(query, "tmp", tm, sizeof(tm));
-        ArkWebCmdAcBondSet(bid, nn[0] ? atoi(nn) : 0, tm[0] ? atoi(tm) : 0);
+        char bid[40] = { 0 }, ps[16] = { 0 }, ts[16] = { 0 }, nn[16] = { 0 }, cl[8] = { 0 };
+        if (!GetParam(body, "bond", bid, sizeof(bid)))     GetParam(query, "bond", bid, sizeof(bid));
+        if (!GetParam(body, "persist", ps, sizeof(ps)))    GetParam(query, "persist", ps, sizeof(ps));
+        if (!GetParam(body, "tmp", ts, sizeof(ts)))        GetParam(query, "tmp", ts, sizeof(ts));
+        if (!GetParam(body, "n", nn, sizeof(nn)))          GetParam(query, "n", nn, sizeof(nn));
+        if (!GetParam(body, "clear", cl, sizeof(cl)))      GetParam(query, "clear", cl, sizeof(cl));
+        int clearMode = cl[0] ? atoi(cl) : 0;
+        int persistVal = -1, tmpVal = -1;
+        if (ps[0] || (!nn[0] && ts[0]))
+        {
+            if (ps[0]) persistVal = atoi(ps);
+            if (ts[0]) tmpVal = atoi(ts);
+        }
+        else if (nn[0])
+        {
+            // 兼容旧参数 n + tmp(0/1)
+            if (ts[0] && atoi(ts) != 0) tmpVal = atoi(nn);
+            else persistVal = atoi(nn);
+        }
+        ArkWebCmdAcBondSet(bid, persistVal, tmpVal, clearMode);
         RespondText(s, "200 OK", "ok");
         return;
     }
@@ -507,12 +522,14 @@ static void HandleRequest(SOCKET s, const char *method, const char *path, const 
     }
     if (!strcmp(path, "/api/adv/talent_rule_add"))
     {
-        char tgt[48] = { 0 }, src[48] = { 0 }, idxs[16] = { 0 };
+        char tgt[48] = { 0 }, src[48] = { 0 }, idxs[16] = { 0 }, reps[16] = { 0 };
         if (!GetParam(body, "target", tgt, sizeof(tgt))) GetParam(query, "target", tgt, sizeof(tgt));
         if (!GetParam(body, "src", src, sizeof(src)))       GetParam(query, "src", src, sizeof(src));
         if (!GetParam(body, "idx", idxs, sizeof(idxs)))     GetParam(query, "idx", idxs, sizeof(idxs));
+        if (!GetParam(body, "rep", reps, sizeof(reps)))     GetParam(query, "rep", reps, sizeof(reps));
         const int idx = idxs[0] ? atoi(idxs) : -1;
-        const int n = ArkWebAdvTalentRuleAdd(tgt, src, idx, big, WEB_JSON_MAX);
+        const int rep = reps[0] ? atoi(reps) : -1;
+        const int n = ArkWebAdvTalentRuleAdd(tgt, src, idx, rep, big, WEB_JSON_MAX);
         Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
         return;
     }
@@ -792,13 +809,27 @@ static void HandleRequest(SOCKET s, const char *method, const char *path, const 
             if (!GetParam(body, k, v, sizeof(v))) GetParam(query, k, v, sizeof(v));
             return v[0] ? atoi(v) : def;
         };
-        char ch[48] = { 0 };
-        if (!GetParam(body, "char", ch, sizeof(ch))) GetParam(query, "char", ch, sizeof(ch));
+        char ch[48] = { 0 }, sk[96] = { 0 }, eq[64] = { 0 };
+        if (!GetParam(body, "char", ch, sizeof(ch)))   GetParam(query, "char", ch, sizeof(ch));
+        if (!GetParam(body, "skin", sk, sizeof(sk)))   GetParam(query, "skin", sk, sizeof(sk));
+        if (!GetParam(body, "equip", eq, sizeof(eq)))  GetParam(query, "equip", eq, sizeof(eq));
         const int n = ArkWebSbDeployChar(ch, optInt("phase", 2), optInt("level", 90), optInt("pot", 6),
                                          optInt("skill", 2), optInt("skillLvl", 10),
                                          optInt("row", 2), optInt("col", 4), optInt("dir", 1),
-                                         optInt("team", 0), big, WEB_JSON_MAX);
+                                         optInt("team", 0), sk, eq, optInt("equipLv", 0), big, WEB_JSON_MAX);
         Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+
+    // 干员模组查询（UniEquipDB）
+    if (!strcmp(path, "/api/equips"))
+    {
+        char ch[48] = { 0 };
+        if (!GetParam(query, "char", ch, sizeof(ch))) GetParam(body, "char", ch, sizeof(ch));
+        if (!ch[0]) { RespondText(s, "400 Bad Request", "missing char"); return; }
+        const int n = ArkWebGraftCharEquipsJson(ch, big, WEB_JSON_MAX, 5000);
+        if (n <= 0) { RespondText(s, "504 Gateway Timeout", "timeout"); return; }
+        RespondJson(s, big);
         return;
     }
 
@@ -833,6 +864,25 @@ static void HandleRequest(SOCKET s, const char *method, const char *path, const 
         if (!GetParam(body, "skillId", sid, sizeof(sid)))  GetParam(query, "skillId", sid, sizeof(sid));
         const int n = ArkWebGraftSkillCfg(optInt("on", -1), act, tgt, src, optInt("skillIdx", 0), sid,
                                           optInt("lvl", 10), optInt("infDur", 0), optInt("idx", -1),
+                                          big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+
+    if (!strcmp(path, "/api/graft/equip_cfg"))
+    {
+        auto optInt = [&](const char *k, int def) -> int {
+            char v[16] = { 0 };
+            if (!GetParam(body, k, v, sizeof(v))) GetParam(query, k, v, sizeof(v));
+            return v[0] ? atoi(v) : def;
+        };
+        char act[16] = { 0 }, tgt[48] = { 0 }, eq[64] = { 0 }, own[48] = { 0 };
+        if (!GetParam(body, "action", act, sizeof(act)))   GetParam(query, "action", act, sizeof(act));
+        if (!GetParam(body, "target", tgt, sizeof(tgt)))   GetParam(query, "target", tgt, sizeof(tgt));
+        if (!GetParam(body, "equipId", eq, sizeof(eq)))    GetParam(query, "equipId", eq, sizeof(eq));
+        if (!GetParam(body, "owner", own, sizeof(own)))    GetParam(query, "owner", own, sizeof(own));
+        const int n = ArkWebGraftEquipCfg(optInt("on", -1), act, tgt, eq,
+                                          optInt("lv", 3), own, optInt("idx", -1),
                                           big, WEB_JSON_MAX);
         Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
         return;

@@ -21,6 +21,8 @@
 #include "hook/il2cpp_hook.h"
 #include "mod_config.h"
 #include "panels/battle_tools.h"
+#include "panels/deploy_lab.h"
+#include "panels/graft_lab.h"
 #include "panels/sandbox_lab.h"
 
 /*@NSALIAS@*/namespace ir = il2cpp::runtime;
@@ -318,6 +320,9 @@ struct SbDeployCharReq
 {
     volatile LONG pending;
     char charId[48];
+    char skinId[96];
+    char equipId[64];
+    int  equipLv;
     int  phase;
     int  level;
     int  pot;
@@ -352,6 +357,7 @@ static Il2CppClass *g_kCharDb       = nullptr;
 static Il2CppClass *g_kCharData     = nullptr;
 static Il2CppClass *g_kAdvCharInst  = nullptr;
 static Il2CppClass *g_kMasterInfo   = nullptr;
+static Il2CppClass *g_kUniqueEquipPair = nullptr;
 static Il2CppClass *g_kBattleDataConv = nullptr;
 static Il2CppClass *g_kPoolMgr      = nullptr;
 static Il2CppClass *g_kRangeSelector = nullptr;
@@ -449,20 +455,29 @@ static MethodInfo *g_mCharCardInit        = nullptr;
 static MethodInfo *g_mTokCardInit         = nullptr;
 static MethodInfo *g_mDeckSpawnCard       = nullptr;
 static MethodInfo *g_mCharResPath         = nullptr;
+static MethodInfo *g_mTokResPath          = nullptr;
+static MethodInfo *g_mEquipResPath        = nullptr;
+static MethodInfo *g_mBdcConvInternal     = nullptr;
 static MethodInfo *g_mSkillResPath        = nullptr;
 static MethodInfo *g_mSkinResPath         = nullptr;
 static MethodInfo *g_mPoolMgrInst         = nullptr;
-static MethodInfo *g_mMapGetWidth       = nullptr;
-static MethodInfo *g_mMapGetHeight      = nullptr;
-static MethodInfo *g_mTileGetH          = nullptr;
-static MethodInfo *g_mTileGetBld        = nullptr;
-static MethodInfo *g_mTileGetPass       = nullptr;
-static MethodInfo *g_mTileIsStart       = nullptr;
-static MethodInfo *g_mTileIsEnd         = nullptr;
-static MethodInfo *g_mTileGetKey        = nullptr;
-static MethodInfo *g_mTileGetChar       = nullptr;
-static MethodInfo *g_mTokReadyNoCost    = nullptr;
-static MethodInfo *g_mTokIsMaxDeployed  = nullptr;
+static MethodInfo *g_mMapGetWidth        = nullptr;
+static MethodInfo *g_mMapGetHeight       = nullptr;
+static MethodInfo *g_mTileGetH           = nullptr;
+static MethodInfo *g_mTileGetBld         = nullptr;
+static MethodInfo *g_mTileGetPass        = nullptr;
+static MethodInfo *g_mTileIsStart        = nullptr;
+static MethodInfo *g_mTileIsEnd          = nullptr;
+static MethodInfo *g_mTileGetKey         = nullptr;
+static MethodInfo *g_mTileGetChar        = nullptr;
+static MethodInfo *g_mTileIsLowland      = nullptr;
+static MethodInfo *g_mTokReadyNoCost     = nullptr;
+static MethodInfo *g_mTokIsMaxDeployed   = nullptr;
+static MethodInfo *g_mTokNotShowInDeck   = nullptr;
+static MethodInfo *g_mCardIsHidden       = nullptr;
+static MethodInfo *g_mTokIsHiddenByState = nullptr;
+static MethodInfo *g_mCardIsShowInList   = nullptr;
+static MethodInfo *g_mCardIsShow         = nullptr;
 static MethodInfo *g_mCardCheckBuildable = nullptr;
 static MethodInfo *g_mGenWaitRoute      = nullptr;
 static MethodInfo *g_mGenTraceRoute     = nullptr;
@@ -521,9 +536,12 @@ static void *g_origGbIsTargetSide     = nullptr;
 static void *g_origAdvProjReset       = nullptr;
 static void *g_origSpawnMultiSide     = nullptr;
 static void *g_origSpawnTileSide      = nullptr;
-static void *g_origWangCheckEnemies   = nullptr;
+static void *g_origWangSortCmp        = nullptr;
+static void *g_origCharHpSetColor     = nullptr;
+static void *g_origCharHpUpdate       = nullptr;
 static void *g_fnSnapGetEntity        = nullptr;
 static void *g_fnModGetSource         = nullptr;
+static void *g_fnSliderSetFillColor   = nullptr;
 
 // 运行状态
 static void          *g_lastBc = nullptr;
@@ -548,7 +566,13 @@ static volatile LONG g_duelOn = 0;
 static volatile LONG g_duelPhase = 0;       // 0=备战停火, 1=战斗中
 static float         g_duelHpMul = 5.0f;
 static int           g_duelInitSpPct = 0;   // -1=保留, 0/50/100
-static int           g_duelAutoSkill = 1;   // 0=关闭, 1/2=参战单位自动开技
+static volatile LONG g_duelAutoSkill = 0x1E; // 按位掩码：bit0=蓝方, bit1..4=阵营1..4 (0x1E=1..4全开, 0=全关)
+static inline bool DuelAutoSkOn(int fac)
+{
+    const LONG m = InterlockedCompareExchange(&g_duelAutoSkill, 0, 0);
+    if (fac < 0 || fac > 4) return false;
+    return (m & (1L << fac)) != 0;
+}
 struct SbDuelEntry
 {
     uint32_t uid;
@@ -567,6 +591,14 @@ static SbDuelEntry     g_duelEntries[SB_MAX_UIDS];
 static int             g_duelEntryN = 0;
 static SbDuelUnitStats g_duelStats[SB_MAX_UIDS];
 static int             g_duelStatsN = 0;
+struct SbDuelCardEntry
+{
+    uint32_t        cardUid;
+    int             faction;
+    SbDuelUnitStats stats;
+};
+static SbDuelCardEntry g_duelCardEntries[SB_MAX_UIDS];
+static int             g_duelCardEntryN = 0;
 static uint32_t        g_duelAutoCdUids[SB_MAX_UIDS];
 static int             g_duelAutoCdTick[SB_MAX_UIDS];
 static int             g_duelAutoCdN = 0;
@@ -579,6 +611,14 @@ static int             g_duelFacAlive[5] = { 0, 0, 0, 0, 0 };
 static int             g_respawnInheritFac = 0;
 static uint32_t        g_respawnSrcUid = 0;
 static SbDuelUnitStats g_respawnInheritStats = {};
+struct SbHpBarColorSlot
+{
+    void *slider;
+    int   lastFac;
+};
+static SbHpBarColorSlot g_hpBarSlots[64];
+static int              g_hpBarSlotN = 0;
+static volatile LONG    g_hpBarForceRefresh = 0;
 
 // 伤害记录状态
 static SbDpsEntry    g_dps[SB_MAX_DPS];
@@ -593,6 +633,8 @@ static int           g_unitN = 0;
 static SbStageEnemy  g_stageEnemies[SB_STAGE_EN_MAX];
 static int           g_stageEnemyN = 0;
 static volatile LONG g_inSbPump = 0;
+static volatile LONG g_sbMsgSeq = 0;
+static volatile LONG g_sbSafeTick = 0;
 static unsigned long g_lastWebPollMs = 0;
 static char          g_lastMsg[160] = "就绪（进入作战后自动采样小地图与伤害记录）";
 
@@ -623,8 +665,11 @@ static void         *g_pendCharBcd = nullptr;
 static unsigned int  g_pendCharBcdPin = 0;
 static void         *g_pendCharTokBcd = nullptr;
 static unsigned int  g_pendCharTokBcdPin = 0;
-static void         *g_pendCharLoads[8] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
-static unsigned int  g_pendCharPins[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+static void         *g_pendCharExtraTokBcds[6] = { nullptr };
+static unsigned int  g_pendCharExtraTokPins[6] = { 0 };
+static int           g_pendCharExtraTokN = 0;
+static void         *g_pendCharLoads[24] = { nullptr };
+static unsigned int  g_pendCharPins[24]  = { 0 };
 static int           g_pendCharLoadN = 0;
 static int           g_rtCharSeq = 900000;
 
@@ -644,6 +689,23 @@ static void SetSbMsg(const char *msg)
     SbLock();
     snprintf(g_lastMsg, sizeof(g_lastMsg), "%s", msg ? msg : "");
     SbUnlock();
+    InterlockedIncrement(&g_sbMsgSeq);
+}
+
+static LONG SbMsgSeqNow()
+{
+    return InterlockedCompareExchange(&g_sbMsgSeq, 0, 0);
+}
+
+static bool SbWaitMsgSeq(LONG prevSeq, DWORD timeoutMs)
+{
+    const DWORD t0 = GetTickCount();
+    while (InterlockedCompareExchange(&g_sbMsgSeq, 0, 0) == prevSeq)
+    {
+        if (GetTickCount() - t0 >= timeoutMs) return false;
+        Sleep(8);
+    }
+    return true;
 }
 
 static bool UidListHas(const uint32_t *arr, int n, uint32_t uid)
@@ -753,7 +815,13 @@ static void ClearPendingCharDeployPins()
     g_pendCharBcd = nullptr;
     if (g_pendCharTokBcdPin) { ArkGcUnpin(g_pendCharTokBcdPin); g_pendCharTokBcdPin = 0; }
     g_pendCharTokBcd = nullptr;
-    for (int i = 0; i < 8; ++i)
+    for (int i = 0; i < 6; ++i)
+    {
+        if (g_pendCharExtraTokPins[i]) { ArkGcUnpin(g_pendCharExtraTokPins[i]); g_pendCharExtraTokPins[i] = 0; }
+        g_pendCharExtraTokBcds[i] = nullptr;
+    }
+    g_pendCharExtraTokN = 0;
+    for (int i = 0; i < 24; ++i)
     {
         if (g_pendCharPins[i]) { ArkGcUnpin(g_pendCharPins[i]); g_pendCharPins[i] = 0; }
         g_pendCharLoads[i] = nullptr;
@@ -786,6 +854,8 @@ static void OnNewBattle(void *bc)
     memset(g_duelEntries, 0, sizeof(g_duelEntries));
     g_duelStatsN = 0;
     memset(g_duelStats, 0, sizeof(g_duelStats));
+    g_duelCardEntryN = 0;
+    memset(g_duelCardEntries, 0, sizeof(g_duelCardEntries));
     g_duelAutoCdN = 0;
     g_duelTokCdN = 0;
     g_duelBlueAlive = 0;
@@ -794,6 +864,9 @@ static void OnNewBattle(void *bc)
     g_respawnInheritFac = 0;
     g_respawnSrcUid = 0;
     memset(&g_respawnInheritStats, 0, sizeof(g_respawnInheritStats));
+    g_hpBarSlotN = 0;
+    memset(g_hpBarSlots, 0, sizeof(g_hpBarSlots));
+    InterlockedExchange(&g_hpBarForceRefresh, 0);
     InterlockedExchange(&g_duelPhase, 0);
     g_tileMapBc = nullptr;
     g_mapW = 0;
@@ -914,7 +987,9 @@ static void DetourOnTick(void *self, void *mi)
     Fn orig = (Fn)g_origOnTick;
     if (!orig) return;
     if (self && self != g_lastBc) OnNewBattle(self);
+    InterlockedExchange(&g_sbSafeTick, 1);
     ::ArkSandboxPump();
+    InterlockedExchange(&g_sbSafeTick, 0);
 
     if (g_stepFreeze)
     {
@@ -936,29 +1011,46 @@ static bool DetourApplyModifier(void *self, char *modRef, bool force, void *mi)
     Fn orig = (Fn)g_origApplyMod;
     if (!orig) return false;
 
-    if (g_duelOn && modRef && SObjReadable(self) && SInherits(self, g_kChar))
+    if (g_duelOn && modRef && SObjReadable(self))
     {
         int tt = *(const int *)(modRef + 0x60);
         int dt = *(const int *)(modRef + 0x64);
-        if ((tt == 0 || tt == 5) && dt == 2)
+        if (((tt == 0 || tt == 5) && dt == 2) || (tt == 0 && dt == 1))
         {
-            void *origSrc   = *(void **)(modRef + 0x20);
-            uint32_t origUid = *(const uint32_t *)(modRef + 0x28);
-            void *directSrc = *(void **)(modRef + 0x00);
+            void *origSrc      = *(void **)(modRef + 0x20);
+            uint32_t origUid   = *(const uint32_t *)(modRef + 0x28);
+            void *directSrc    = *(void **)(modRef + 0x00);
             uint32_t directUid = *(const uint32_t *)(modRef + 0x08);
             void *src = SObjReadable(origSrc) ? origSrc : (SObjReadable(directSrc) ? directSrc : nullptr);
             uint32_t sUid = src ? EntityUid(src) : (origUid ? origUid : directUid);
-            int tFac = GetUnitDuelFaction(self);
+            bool selfIsChar = SInherits(self, g_kChar);
+            int tFac = selfIsChar ? GetUnitDuelFaction(self) : 0;
             int sFac = sUid ? GetDuelFactionByUid(sUid) : 0;
-            if (g_duelPhase == 0 && (tFac > 0 || sFac > 0)) return false;
-            if (sFac > 0)
+            if (sFac == 0 && src && SInherits(src, g_kChar)) sFac = GetUnitDuelFaction(src);
+
+            if (dt == 2)
             {
-                if (tFac > 0 && sFac == tFac && sUid != EntityUid(self)) return false;
-                if (tFac == 0) return false;
+                if (g_duelPhase == 0 && (tFac > 0 || sFac > 0)) return false;
+                if (sFac > 0)
+                {
+                    if (tFac == 0) return false;
+                    if (sFac == tFac && sUid != EntityUid(self)) return false;
+                }
+                else if (tFac > 0 && (src != nullptr || sUid != 0))
+                {
+                    return false;
+                }
             }
-            else if (src && SInherits(src, g_kChar))
+            else if (dt == 1 && (src != nullptr || sUid != 0))
             {
-                if (tFac > 0) return false;
+                if (sFac > 0)
+                {
+                    if (tFac != sFac) return false;
+                }
+                else if (tFac > 0)
+                {
+                    return false;
+                }
             }
         }
     }
@@ -1087,32 +1179,26 @@ static void SyncTargetOptionsForDuel(char *opt, int curSide, int srcFac)
 {
     if (!opt || (curSide != 1 && curSide != 2)) return;
     int srcSide = *(const int *)(opt + 0x48);
-    if (srcFac > 0 && curSide == 2)
-    {
-        if (srcSide != 2) *(int *)(opt + 0x48) = 2;
-    }
-    else if (srcFac == 0 && curSide == 1)
-    {
-        if (srcSide != 1) *(int *)(opt + 0x48) = 1;
-    }
+    if (curSide == 1 && srcSide != 1) *(int *)(opt + 0x48) = 1;
+    else if (curSide == 2 && srcSide != 2) *(int *)(opt + 0x48) = 2;
 
     unsigned char ignoreSide = *(const unsigned char *)(opt + 0x11);
-    if (ignoreSide != 0) return;
-
     int targetSide        = *(const int *)(opt + 0x00);
     unsigned char hasOrig = *(const unsigned char *)(opt + 0x4C);
     int origSide          = *(const int *)(opt + 0x50);
     int curMask           = *(const int *)(opt + 0x54);
     int baseSide          = (hasOrig && origSide > 0) ? origSide : targetSide;
 
-    if (srcFac > 0 && curSide == 2)
+    if (g_duelOn && srcFac > 0)
     {
-        // 所有参战干员均在红方(ENEMY=2)，无论索敌还是治疗/增益，目标侧物理层均扫描 ENEMY(2)
-        if (baseSide >= 1 && baseSide <= 3 && curMask != 2) *(int *)(opt + 0x54) = 2;
+        // 所有参战干员底层均保持蓝方(ALLY=1)，索敌与友方治疗物理层均扫描 ALLY(1)
+        if ((ignoreSide != 0 || (baseSide >= 1 && baseSide <= 3)) && curMask != 1)
+            *(int *)(opt + 0x54) = 1;
     }
-    else if (srcFac == 0 && curSide == 1)
+    else if (curSide == 1 && ignoreSide == 0)
     {
-        if (baseSide >= 1 && baseSide <= 3 && curMask != baseSide) *(int *)(opt + 0x54) = baseSide;
+        if (baseSide >= 1 && baseSide <= 3 && curMask != baseSide)
+            *(int *)(opt + 0x54) = baseSide;
     }
 }
 
@@ -1163,6 +1249,15 @@ static bool VerifyDuelTargetCommon(char *selfOpt, void *target, bool *outReject,
     uint32_t srcUid = src ? EntityUid(src) : *(const uint32_t *)(selfOpt + 0x58); // m_sourceSnapshot.Key
     if (!src && srcUid) src = FindCharByUidFast(srcUid);
 
+    if (!g_duelOn)
+    {
+        if (src && SInherits(src, g_kChar) && EntitySide(src) == 1)
+            SyncTargetOptionsForDuel(selfOpt, 1, 0);
+        if (outSrcFac) *outSrcFac = 0;
+        if (outTgtFac) *outTgtFac = 0;
+        return true;
+    }
+
     int srcFac = srcUid ? GetDuelFactionByUid(srcUid) : 0;
     if (srcFac == 0 && src) srcFac = GetUnitDuelFaction(src);
     bool tgtIsChar = SInherits(target, g_kChar);
@@ -1172,16 +1267,16 @@ static bool VerifyDuelTargetCommon(char *selfOpt, void *target, bool *outReject,
 
     if (srcFac > 0)
     {
-        SyncTargetOptionsForDuel(selfOpt, 2, srcFac);
-        int targetSide          = *(const int *)(selfOpt + 0x00);
+        SyncTargetOptionsForDuel(selfOpt, (src && EntitySide(src) == 2) ? 2 : 1, srcFac);
+        int targetSide           = *(const int *)(selfOpt + 0x00);
         unsigned char ignoreSide = *(const unsigned char *)(selfOpt + 0x11);
-        unsigned char hasOrig   = *(const unsigned char *)(selfOpt + 0x4C);
-        int origSide            = *(const int *)(selfOpt + 0x50);
-        int baseSide            = (hasOrig && origSide > 0) ? origSide : targetSide;
+        unsigned char hasOrig    = *(const unsigned char *)(selfOpt + 0x4C);
+        int origSide             = *(const int *)(selfOpt + 0x50);
+        int baseSide             = (hasOrig && origSide > 0) ? origSide : targetSide;
 
-        if (g_duelOn && g_duelPhase == 0 && baseSide != 1) { *outReject = true; return true; }
-        if (tgtFac == 0) { *outReject = true; return true; }
-        if (baseSide == 2 || (ignoreSide != 0 && baseSide != 1))
+        if (g_duelPhase == 0 && baseSide != 1) { *outReject = true; return true; }
+        if (!tgtIsChar || tgtFac <= 0) { *outReject = true; return true; }
+        if (baseSide == 2 || (ignoreSide != 0 && baseSide != 1 && baseSide != 3))
         {
             if ((src && target == src) || (srcUid && EntityUid(target) == srcUid) || tgtFac == srcFac)
             {
@@ -1198,12 +1293,22 @@ static bool VerifyDuelTargetCommon(char *selfOpt, void *target, bool *outReject,
     {
         if (src && SInherits(src, g_kChar) && EntitySide(src) == 1)
             SyncTargetOptionsForDuel(selfOpt, 1, 0);
-        if (tgtFac > 0)
+
+        if (src != nullptr || srcUid != 0)
         {
-            if (src != nullptr || srcUid != 0 || *(const int *)(selfOpt + 0x48) == 1)
+            if (tgtFac > 0) { *outReject = true; return true; }
+        }
+        else
+        {
+            int optSrcSide = *(const int *)(selfOpt + 0x48);
+            if (optSrcSide == 2 || g_duelPhase == 0)
             {
-                *outReject = true;
-                return true;
+                if (tgtFac > 0) { *outReject = true; return true; }
+            }
+            else if (optSrcSide == 1 && g_duelPhase == 1)
+            {
+                if (*(const int *)(selfOpt + 0x54) != 1) *(int *)(selfOpt + 0x54) = 1;
+                if (!tgtIsChar || tgtFac <= 0) { *outReject = true; return true; }
             }
         }
     }
@@ -1227,20 +1332,18 @@ static void DetourTargetOptionsInit(char *selfOpt, int sourceType, unsigned char
 
     if (srcFac > 0)
     {
-        SyncTargetOptionsForDuel(selfOpt, 2, srcFac);
+        SyncTargetOptionsForDuel(selfOpt, EntitySide(source) == 2 ? 2 : 1, srcFac);
     }
-    else if (!SObjReadable(source) && sourceType == 2)
+    else if (!SObjReadable(source) && sourceType == 1 && g_duelPhase == 1)
     {
-        // 死亡召唤物/无源红方节点兜底：避免被 ConvertSideType 翻成 ALLY(1)
+        // 死亡召唤物/无源蓝方节点兜底（如莫菲丝 S3 亡语 AOE）：扫描 ALLY(1) 层以便命中参战单位
         unsigned char ignoreSide = *(const unsigned char *)(selfOpt + 0x11);
-        if (ignoreSide == 0)
-        {
-            int targetSide = *(const int *)(selfOpt + 0x00);
-            unsigned char hasOrig = *(const unsigned char *)(selfOpt + 0x4C);
-            int origSide = *(const int *)(selfOpt + 0x50);
-            int baseSide = (hasOrig && origSide > 0) ? origSide : targetSide;
-            if (baseSide >= 1 && baseSide <= 3) *(int *)(selfOpt + 0x54) = 2;
-        }
+        int targetSide = *(const int *)(selfOpt + 0x00);
+        unsigned char hasOrig = *(const unsigned char *)(selfOpt + 0x4C);
+        int origSide = *(const int *)(selfOpt + 0x50);
+        int baseSide = (hasOrig && origSide > 0) ? origSide : targetSide;
+        if (ignoreSide != 0 || (baseSide >= 1 && baseSide <= 3))
+            *(int *)(selfOpt + 0x54) = 1;
     }
 }
 
@@ -1258,22 +1361,27 @@ static bool DetourTsValidate(void *self, void *target, void *mi)
             VerifyDuelTargetCommon((char *)self + 0x48, target, &rej, owner, &sFac, &tFac);
             if (rej) return false;
         }
-        else
+        else if (g_duelOn)
         {
             sFac = GetDuelFactionByUid(EntityUid(owner));
             if (sFac == 0) sFac = GetUnitDuelFaction(owner);
             tFac = SInherits(target, g_kChar) ? GetUnitDuelFaction(target) : 0;
             if ((sFac > 0) != (tFac > 0)) return false;
-            if (sFac > 0 && g_duelOn && g_duelPhase == 0 && target == owner) return false;
+            if (sFac > 0 && g_duelPhase == 0 && target == owner) return false;
         }
     }
     if (!orig) return false;
-    if (g_duelOn && sFac > 0 && tFac > 0 && sFac != tFac && SObjReadable(owner) && *(const int *)((const char *)owner + 0x1C) == 2)
+    if (g_duelOn && sFac > 0 && tFac > 0 && sFac != tFac && SObjReadable(owner) && SObjReadable(target))
     {
-        *(int *)((char *)owner + 0x1C) = 1;
-        bool ok = orig(self, target, mi);
-        *(int *)((char *)owner + 0x1C) = 2;
-        return ok;
+        int oSide = *(const int *)((const char *)owner + 0x1C);
+        int tSide = *(const int *)((const char *)target + 0x1C);
+        if (oSide == tSide && (oSide == 1 || oSide == 2))
+        {
+            *(int *)((char *)owner + 0x1C) = (tSide == 1) ? 2 : 1;
+            bool ok = orig(self, target, mi);
+            *(int *)((char *)owner + 0x1C) = oSide;
+            return ok;
+        }
     }
     return orig(self, target, mi);
 }
@@ -1284,17 +1392,24 @@ static bool DetourTsValidateStatic(void *target, void *owner, bool canSelCamo, i
     typedef bool (*Fn)(void *, void *, bool, int, bool, bool, void *);
     Fn orig = (Fn)g_origTsValidateStatic;
     if (!orig) return false;
-    if (g_duelOn && SObjReadable(owner) && SObjReadable(target) && SInherits(owner, g_kChar) && SInherits(target, g_kChar))
+    if (g_duelOn && SObjReadable(owner) && SObjReadable(target) && SInherits(owner, g_kChar))
     {
         int sFac = GetDuelFactionByUid(EntityUid(owner));
         if (sFac == 0) sFac = GetUnitDuelFaction(owner);
-        int tFac = GetUnitDuelFaction(target);
-        if (sFac > 0 && tFac > 0 && sFac != tFac && *(const int *)((const char *)owner + 0x1C) == 2)
+        int tFac = SInherits(target, g_kChar) ? GetUnitDuelFaction(target) : 0;
+        if ((sFac > 0) != (tFac > 0)) return false;
+        if (sFac > 0 && g_duelPhase == 0 && sFac != tFac) return false;
+        if (sFac > 0 && tFac > 0 && sFac != tFac)
         {
-            *(int *)((char *)owner + 0x1C) = 1;
-            bool ok = orig(target, owner, canSelCamo, purposeMask, ignoreMapLayer, ignoreHitRange, mi);
-            *(int *)((char *)owner + 0x1C) = 2;
-            return ok;
+            int oSide = *(const int *)((const char *)owner + 0x1C);
+            int tSide = *(const int *)((const char *)target + 0x1C);
+            if (oSide == tSide && (oSide == 1 || oSide == 2))
+            {
+                *(int *)((char *)owner + 0x1C) = (tSide == 1) ? 2 : 1;
+                bool ok = orig(target, owner, canSelCamo, purposeMask, ignoreMapLayer, ignoreHitRange, mi);
+                *(int *)((char *)owner + 0x1C) = oSide;
+                return ok;
+            }
         }
     }
     return orig(target, owner, canSelCamo, purposeMask, ignoreMapLayer, ignoreHitRange, mi);
@@ -1311,20 +1426,27 @@ static bool CallTrigWithCrossSideFlip(void *fn, void *self, void *target, void *
     typedef bool (*Fn)(void *, void *, void *);
     Fn orig = (Fn)fn;
     if (!orig) return false;
-    if (g_duelOn && SObjReadable(self) && SObjReadable(target) && SInherits(target, g_kChar))
+    if (g_duelOn && SObjReadable(self) && SObjReadable(target))
     {
         void *owner = GetSelTrigOwner(self);
         if (SObjReadable(owner) && SInherits(owner, g_kChar))
         {
             int sFac = GetDuelFactionByUid(EntityUid(owner));
             if (sFac == 0) sFac = GetUnitDuelFaction(owner);
-            int tFac = GetUnitDuelFaction(target);
-            if (sFac > 0 && tFac > 0 && sFac != tFac && *(const int *)((const char *)owner + 0x1C) == 2)
+            int tFac = SInherits(target, g_kChar) ? GetUnitDuelFaction(target) : 0;
+            if ((sFac > 0) != (tFac > 0)) return false;
+            if (sFac > 0 && g_duelPhase == 0 && sFac != tFac) return false;
+            if (sFac > 0 && tFac > 0 && sFac != tFac)
             {
-                *(int *)((char *)owner + 0x1C) = 1;
-                bool ok = orig(self, target, mi);
-                *(int *)((char *)owner + 0x1C) = 2;
-                return ok;
+                int oSide = *(const int *)((const char *)owner + 0x1C);
+                int tSide = *(const int *)((const char *)target + 0x1C);
+                if (oSide == tSide && (oSide == 1 || oSide == 2))
+                {
+                    *(int *)((char *)owner + 0x1C) = (tSide == 1) ? 2 : 1;
+                    bool ok = orig(self, target, mi);
+                    *(int *)((char *)owner + 0x1C) = oSide;
+                    return ok;
+                }
             }
         }
     }
@@ -1358,7 +1480,7 @@ static void DetourProjValSetData(void *self, void *owner, void *bb, void *mi)
         if (sFac > 0)
         {
             int origMask = *(const int *)((const char *)self + 0x18);
-            if (origMask >= 1 && origMask <= 3) *(int *)((char *)self + 0x34) = 2;
+            if (origMask >= 1 && origMask <= 3) *(int *)((char *)self + 0x34) = EntitySide(owner) == 2 ? 2 : 1;
         }
     }
 }
@@ -1375,8 +1497,8 @@ static bool DetourIfDamageTargetSide(void *self, void *bb, int sourceType, void 
         int tgtType = *(const int *)((const char *)self + 0x18);
         void *srcEnt = getEnt(snapshot, srcType, nullptr);
         void *tgtEnt = getEnt(snapshot, tgtType, nullptr);
-        int sFac = (SObjReadable(srcEnt) && SInherits(srcEnt, g_kChar)) ? GetDuelFactionByUid(EntityUid(srcEnt)) : 0;
-        int tFac = (SObjReadable(tgtEnt) && SInherits(tgtEnt, g_kChar)) ? GetDuelFactionByUid(EntityUid(tgtEnt)) : 0;
+        int sFac = (SObjReadable(srcEnt) && SInherits(srcEnt, g_kChar)) ? GetUnitDuelFaction(srcEnt) : 0;
+        int tFac = (SObjReadable(tgtEnt) && SInherits(tgtEnt, g_kChar)) ? GetUnitDuelFaction(tgtEnt) : 0;
         if (sFac > 0 && tFac > 0)
         {
             int mask = *(const int *)((const char *)self + 0x10);
@@ -1398,8 +1520,12 @@ static void DetourApplyElemPreproc(void *self, void *source, void *mi)
     {
         int sFac = GetDuelFactionByUid(EntityUid(source));
         if (sFac == 0) sFac = GetUnitDuelFaction(source);
-        if (sFac > 0 && *(const int *)((const char *)self + 0x60) == 2)
-            *(int *)((char *)self + 0x60) = 1; // 防止 source 离场/死亡后 target.side(2) == m_cacheSideType(2) 导致元素损伤被取消
+        if (sFac > 0)
+        {
+            int cachedSide = *(const int *)((const char *)self + 0x60);
+            if (cachedSide == 1 || cachedSide == 2)
+                *(int *)((char *)self + 0x60) = (cachedSide == 1) ? 2 : 1; // 防止 source 离场后 target.side == m_cacheSideType 取消元素损伤
+        }
     }
 }
 
@@ -1490,12 +1616,17 @@ static bool DetourInvDmgExec(void *self, void *bb, int sourceType, void *snapsho
         {
             int tFac = GetUnitDuelFaction(tgtEnt);
             int sFac = GetUnitDuelFaction(modSrc);
-            if (sFac > 0 && tFac > 0 && sFac != tFac && *(const int *)((const char *)modSrc + 0x1C) == 2)
+            if (sFac > 0 && tFac > 0 && sFac != tFac)
             {
-                *(int *)((char *)modSrc + 0x1C) = 1;
-                bool ok = orig(self, bb, sourceType, snapshot, mi);
-                *(int *)((char *)modSrc + 0x1C) = 2;
-                return ok;
+                int oSide = *(const int *)((const char *)modSrc + 0x1C);
+                int tSide = *(const int *)((const char *)tgtEnt + 0x1C);
+                if (oSide == tSide && (oSide == 1 || oSide == 2))
+                {
+                    *(int *)((char *)modSrc + 0x1C) = (tSide == 1) ? 2 : 1;
+                    bool ok = orig(self, bb, sourceType, snapshot, mi);
+                    *(int *)((char *)modSrc + 0x1C) = oSide;
+                    return ok;
+                }
             }
         }
     }
@@ -1507,7 +1638,7 @@ static bool DetourGbIsTargetSide(void *self, int targetSide, int runtimeTargetSi
     typedef bool (*Fn)(void *, int, int, void *);
     Fn orig = (Fn)g_origGbIsTargetSide;
     bool ok = orig ? orig(self, targetSide, runtimeTargetSide, mi) : false;
-    if (!ok && g_duelOn && SObjReadable(self) && targetSide == 2 && runtimeTargetSide == 0)
+    if (!ok && g_duelOn && g_duelPhase == 1 && SObjReadable(self) && (targetSide == 1 || targetSide == 2) && runtimeTargetSide == 0)
     {
         if (*(const int *)((const char *)self + 0xDC) == 1)
         {
@@ -1528,7 +1659,7 @@ static void DetourAdvProjReset(void *self, void *owner, void *ability, void *val
         if (GetUnitDuelFaction(owner) > 0)
         {
             int ts = *(const int *)((const char *)self + 0xC0);
-            if (ts >= 1 && ts <= 3) *(int *)((char *)self + 0xC4) = 2;
+            if (ts >= 1 && ts <= 3) *(int *)((char *)self + 0xC4) = EntitySide(owner) == 2 ? 2 : 1;
         }
     }
 }
@@ -1557,24 +1688,63 @@ static int DetourSpawnTileSide(void *self, int sourceType, void *mi)
     return orig ? orig(self, sourceType, mi) : 0;
 }
 
-static bool DetourWangCheckEnemies(void *self, void *tile, void *mi)
+static SbDuelCardEntry *FindDuelCardEntry(uint32_t cardUid);
+static void SetDuelCardEntry(uint32_t cardUid, int faction, const SbDuelUnitStats *st);
+static void SyncDuelCardStatsForUnit(void *u);
+static SbDuelUnitStats *FindDuelStats(uint32_t uid);
+static SbDuelUnitStats *EnsureUnitOrigStats(void *ent);
+static void ApplyUnitStatsNow(void *ent, SbDuelUnitStats *st, float fallbackHpMul, bool forceHpFill);
+
+static bool IsTileLowlandSafe(void *t)
 {
-    typedef bool (*Fn)(void *, void *, void *);
-    Fn orig = (Fn)g_origWangCheckEnemies;
-    bool ok = orig ? orig(self, tile, mi) : false;
-    if (ok || !g_duelOn || !SObjReadable(self) || !SObjReadable(tile)) return ok;
-
-    void *owner = *(void **)((const char *)self + 0x30);
-    int sFac = (SObjReadable(owner) && SInherits(owner, g_kChar)) ? GetUnitDuelFaction(owner) : 0;
-    if (sFac <= 0 || !g_mTileGetChar) return false;
-
-    void *ch = ir::Invoke(g_mTileGetChar, tile, nullptr);
-    if (SObjReadable(ch) && IsEntityAlive(ch) && SInherits(ch, g_kChar))
+    if (g_mTileIsLowland)
     {
-        int tFac = GetUnitDuelFaction(ch);
-        if (tFac > 0 && tFac != sFac) return true;
+        Il2CppObject *r = ir::Invoke(g_mTileIsLowland, t, nullptr);
+        if (r && ir::Api().il2cpp_object_unbox)
+        {
+            const unsigned char *p = (const unsigned char *)ir::Api().il2cpp_object_unbox(r);
+            return p && *p != 0;
+        }
     }
-    return false;
+    if (g_mTileGetH)
+    {
+        Il2CppObject *r = ir::Invoke(g_mTileGetH, t, nullptr);
+        if (r && ir::Api().il2cpp_object_unbox)
+        {
+            const int *p = (const int *)ir::Api().il2cpp_object_unbox(r);
+            return p ? (*p == 0) : true;
+        }
+    }
+    return true;
+}
+
+static int DetourWangSortCmp(void *self, void *tileA, void *tileB, void *mi)
+{
+    typedef int (*Fn)(void *, void *, void *, void *);
+    Fn orig = (Fn)g_origWangSortCmp;
+    if (g_duelOn && SObjReadable(self) && SObjReadable(tileA) && SObjReadable(tileB) && g_mTileGetChar)
+    {
+        void *owner = *(void **)((const char *)self + 0x30);
+        int sFac = (SObjReadable(owner) && SInherits(owner, g_kChar)) ? GetUnitDuelFaction(owner) : 0;
+        if (sFac > 0)
+        {
+            bool lowA = IsTileLowlandSafe(tileA);
+            bool lowB = IsTileLowlandSafe(tileB);
+            if (lowA == lowB)
+            {
+                auto hasHostileChar = [&](void *t) -> bool {
+                    void *ch = ir::Invoke(g_mTileGetChar, t, nullptr);
+                    if (!SObjReadable(ch) || !IsEntityAlive(ch) || !SInherits(ch, g_kChar)) return false;
+                    int tFac = GetUnitDuelFaction(ch);
+                    return (tFac > 0 && tFac != sFac);
+                };
+                bool hA = hasHostileChar(tileA);
+                bool hB = hasHostileChar(tileB);
+                if (hA != hB) return hA ? -1 : 1;
+            }
+        }
+    }
+    return orig ? orig(self, tileA, tileB, mi) : 0;
 }
 
 static bool DetourTargetVerify(char *selfOpt, void *target, bool checkExtraProf, void *mi)
@@ -1628,10 +1798,12 @@ static bool DetourTargetVerifyAdv(char *selfOpt, void *target, bool checkExtraPr
         if (rej) return false;
     }
     if (!orig) return false;
-    if (g_duelOn && srcFac > 0 && tgtFac > 0 && srcFac != tgtFac)
+    if (g_duelOn && tgtFac > 0 && SObjReadable(target) &&
+        ((srcFac > 0 && srcFac != tgtFac) || (srcFac == 0 && *(const int *)(selfOpt + 0x48) == 1 && g_duelPhase == 1)))
     {
+        int tSide = *(const int *)((const char *)target + 0x1C);
         int savedSrcSide = *(const int *)(selfOpt + 0x48);
-        *(int *)(selfOpt + 0x48) = 1; // 让 _VerifyAdvanced 对跨阵营红方执行敌对隐匿/迷彩/不可选中判定
+        *(int *)(selfOpt + 0x48) = (tSide == 1) ? 2 : 1; // 让 _VerifyAdvanced 对跨阵营单位执行敌对隐匿/迷彩/不可选中判定
         bool ok = orig(selfOpt, target, checkExtraProf, mi);
         *(int *)(selfOpt + 0x48) = savedSrcSide;
         return ok;
@@ -1683,25 +1855,65 @@ static void DetourUnitOnBorn(void *self, void *mi)
     ClearUnitDuelState(uid);
 
     int fac = 0;
-    if (g_respawnInheritFac > 0 && !IsTokenUnit(self))
+    bool customStatsApplied = false;
+    bool isTok = IsTokenUnit(self);
+    if (!isTok)
     {
-        fac = g_respawnInheritFac;
-        SetUnitDuelFaction(self, fac, 1);
-        if (g_respawnInheritStats.hasOrig)
+        void *cd = *(void **)((const char *)self + g_offCharData);
+        uint32_t cardUid = SObjReadable(cd) ? *(const uint32_t *)((const char *)cd + 0x6C) : 0;
+        if (g_respawnInheritFac > 0)
         {
-            SbDuelUnitStats *ns = EnsureUnitOrigStats(self);
-            if (ns)
+            fac = g_respawnInheritFac;
+            SetUnitDuelFaction(self, fac, 1);
+            if (g_respawnInheritStats.hasOrig)
             {
-                ns->hasHp  = g_respawnInheritStats.hasHp;  ns->hp  = g_respawnInheritStats.hp;
-                ns->hasAtk = g_respawnInheritStats.hasAtk; ns->atk = g_respawnInheritStats.atk;
-                ns->hasDef = g_respawnInheritStats.hasDef; ns->def = g_respawnInheritStats.def;
-                ns->hasRes = g_respawnInheritStats.hasRes; ns->res = g_respawnInheritStats.res;
-                ApplyUnitStatsNow(self, ns, g_duelHpMul, true);
+                SbDuelUnitStats *ns = EnsureUnitOrigStats(self);
+                if (ns)
+                {
+                    ns->hasHp  = g_respawnInheritStats.hasHp;  ns->hp  = g_respawnInheritStats.hp;
+                    ns->hasAtk = g_respawnInheritStats.hasAtk; ns->atk = g_respawnInheritStats.atk;
+                    ns->hasDef = g_respawnInheritStats.hasDef; ns->def = g_respawnInheritStats.def;
+                    ns->hasRes = g_respawnInheritStats.hasRes; ns->res = g_respawnInheritStats.res;
+                    ApplyUnitStatsNow(self, ns, g_duelHpMul, true);
+                    SyncDuelCardStatsForUnit(self);
+                    customStatsApplied = true;
+                }
+            }
+            Log("[sb] 技能重生继承阵营%d uid=%u -> src=%u", fac, uid, g_respawnSrcUid);
+        }
+        else if (g_duelOn && cardUid != 0)
+        {
+            if (g_duelPhase == 1)
+            {
+                SbDuelCardEntry *ce = FindDuelCardEntry(cardUid);
+                if (ce && ce->faction > 0)
+                {
+                    fac = ce->faction;
+                    SetUnitDuelFaction(self, fac, 1);
+                    if (ce->stats.hasOrig)
+                    {
+                        SbDuelUnitStats *ns = EnsureUnitOrigStats(self);
+                        if (ns)
+                        {
+                            ns->hasHp  = ce->stats.hasHp;  ns->hp  = ce->stats.hp;
+                            ns->hasAtk = ce->stats.hasAtk; ns->atk = ce->stats.atk;
+                            ns->hasDef = ce->stats.hasDef; ns->def = ce->stats.def;
+                            ns->hasRes = ce->stats.hasRes; ns->res = ce->stats.res;
+                            ApplyUnitStatsNow(self, ns, g_duelHpMul, true);
+                            SyncDuelCardStatsForUnit(self);
+                            customStatsApplied = true;
+                        }
+                    }
+                    Log("[sb] 技能再部署继承阵营%d uid=%u cardUid=%u", fac, uid, cardUid);
+                }
+            }
+            else if (g_duelPhase == 0)
+            {
+                SetDuelCardEntry(cardUid, 0, nullptr);
             }
         }
-        Log("[sb] 技能重生继承阵营%d uid=%u -> src=%u", fac, uid, g_respawnSrcUid);
     }
-    else if (IsTokenUnit(self))
+    else
     {
         void *host = FindTokenHost(self);
         int hFac = SObjReadable(host) ? GetUnitDuelFaction(host) : 0;
@@ -1721,7 +1933,71 @@ static void DetourUnitOnBorn(void *self, void *mi)
     if (g_duelOn && fac > 0)
     {
         if (g_duelPhase == 0) ApplyDuelPrepBuff(self, true);
-        else ApplyDuelHpAndSp(self, g_duelHpMul, -1);
+        else if (!customStatsApplied) ApplyDuelHpAndSp(self, g_duelHpMul, -1);
+    }
+    InterlockedExchange(&g_hpBarForceRefresh, 1);
+}
+
+alignas(16) static const float kDuelFacRgba[5][4] = {
+    { 0.22f, 0.74f, 0.97f, 1.0f }, // 0: 未参战（由原版 SetHpSliderFillColorBySide 恢复蓝条）
+    { 0.96f, 0.25f, 0.35f, 1.0f }, // 1: 阵营1 红
+    { 0.98f, 0.60f, 0.05f, 1.0f }, // 2: 阵营2 橙
+    { 0.13f, 0.84f, 0.48f, 1.0f }, // 3: 阵营3 绿
+    { 0.73f, 0.38f, 0.98f, 1.0f }, // 4: 阵营4 紫
+};
+
+static SbHpBarColorSlot *FindOrAddHpBarSlot(void *slider)
+{
+    for (int i = 0; i < g_hpBarSlotN; ++i)
+        if (g_hpBarSlots[i].slider == slider) return &g_hpBarSlots[i];
+    if (g_hpBarSlotN < 64)
+    {
+        SbHpBarColorSlot *s = &g_hpBarSlots[g_hpBarSlotN++];
+        s->slider = slider;
+        s->lastFac = 0;
+        return s;
+    }
+    g_hpBarSlots[0].slider = slider;
+    g_hpBarSlots[0].lastFac = -1;
+    return &g_hpBarSlots[0];
+}
+
+static void DetourCharHpSetColor(void *self, void *mi)
+{
+    typedef void (*Fn)(void *, void *);
+    typedef void (*SetFillFn)(void *, const float *, void *);
+    Fn orig = (Fn)g_origCharHpSetColor;
+    if (orig) orig(self, mi);
+    if (!SObjReadable(self) || !g_fnSliderSetFillColor) return;
+    void *ch = *(void **)((const char *)self + 0x48);
+    int fac = (g_duelOn && SObjReadable(ch) && SInherits(ch, g_kChar)) ? GetUnitDuelFaction(ch) : 0;
+    SbHpBarColorSlot *slot = FindOrAddHpBarSlot(self);
+    slot->lastFac = fac;
+    if (fac >= 1 && fac <= 4)
+        ((SetFillFn)g_fnSliderSetFillColor)(self, kDuelFacRgba[fac], nullptr);
+}
+
+static void DetourCharHpUpdate(void *self, void *mi)
+{
+    typedef void (*Fn)(void *, void *);
+    typedef void (*SetFillFn)(void *, const float *, void *);
+    Fn orig = (Fn)g_origCharHpUpdate;
+    if (orig) orig(self, mi);
+    if (!SObjReadable(self) || !g_fnSliderSetFillColor) return;
+    if (InterlockedExchange(&g_hpBarForceRefresh, 0) != 0)
+    {
+        for (int i = 0; i < g_hpBarSlotN; ++i) g_hpBarSlots[i].lastFac = -1;
+    }
+    void *ch = *(void **)((const char *)self + 0x48);
+    int fac = (g_duelOn && SObjReadable(ch) && SInherits(ch, g_kChar)) ? GetUnitDuelFaction(ch) : 0;
+    SbHpBarColorSlot *slot = FindOrAddHpBarSlot(self);
+    if (slot->lastFac != fac)
+    {
+        slot->lastFac = fac;
+        if (fac >= 1 && fac <= 4)
+            ((SetFillFn)g_fnSliderSetFillColor)(self, kDuelFacRgba[fac], nullptr);
+        else if (g_origCharHpSetColor)
+            ((Fn)g_origCharHpSetColor)(self, nullptr);
     }
 }
 
@@ -3022,7 +3298,7 @@ static void *FindTokenHost(void *tok)
             SCsToUtf8(*(Il2CppString **)((const char *)cd + 0x10), cid, sizeof(cid));
             if (strcmp(cid, hkey) == 0)
             {
-                if (EntitySide(c) == 2) return c;
+                if (GetDuelFactionByUid(EntityUid(c)) > 0) return c;
                 if (!fallback) fallback = c;
             }
         }
@@ -3178,6 +3454,55 @@ static void OverwriteAttrVal(void *ent, int attrType, double val)
     ir::Invoke(g_mAttrOverwriteRaw, attr, a);
 }
 
+static SbDuelCardEntry *FindDuelCardEntry(uint32_t cardUid)
+{
+    if (!cardUid) return nullptr;
+    for (int i = 0; i < g_duelCardEntryN; ++i)
+        if (g_duelCardEntries[i].cardUid == cardUid) return &g_duelCardEntries[i];
+    return nullptr;
+}
+
+static void SetDuelCardEntry(uint32_t cardUid, int faction, const SbDuelUnitStats *st)
+{
+    if (!cardUid) return;
+    for (int i = 0; i < g_duelCardEntryN; ++i)
+    {
+        if (g_duelCardEntries[i].cardUid == cardUid)
+        {
+            if (faction <= 0)
+            {
+                g_duelCardEntries[i] = g_duelCardEntries[--g_duelCardEntryN];
+            }
+            else
+            {
+                g_duelCardEntries[i].faction = faction;
+                if (st && st->hasOrig) g_duelCardEntries[i].stats = *st;
+            }
+            return;
+        }
+    }
+    if (faction > 0 && g_duelCardEntryN < SB_MAX_UIDS)
+    {
+        SbDuelCardEntry &e = g_duelCardEntries[g_duelCardEntryN++];
+        memset(&e, 0, sizeof(e));
+        e.cardUid = cardUid;
+        e.faction = faction;
+        if (st && st->hasOrig) e.stats = *st;
+    }
+}
+
+static void SyncDuelCardStatsForUnit(void *u)
+{
+    if (!SObjReadable(u) || !SInherits(u, g_kChar) || IsTokenUnit(u)) return;
+    void *cd = *(void **)((const char *)u + g_offCharData);
+    uint32_t cardUid = SObjReadable(cd) ? *(const uint32_t *)((const char *)cd + 0x6C) : 0;
+    if (!cardUid) return;
+    SbDuelCardEntry *ce = FindDuelCardEntry(cardUid);
+    if (!ce) return;
+    SbDuelUnitStats *st = FindDuelStats(EntityUid(u));
+    if (st && st->hasOrig) ce->stats = *st;
+}
+
 static void SetUnitDuelFaction(void *u, int faction, int depth)
 {
     if (!SObjReadable(u) || !SInherits(u, g_kChar)) return;
@@ -3194,21 +3519,28 @@ static void SetUnitDuelFaction(void *u, int faction, int depth)
 
     uint32_t uid = EntityUid(u);
     SetDuelEntryUid(uid, faction);
-
-    int targetSide = (faction > 0) ? 2 : 1; // 全部参战者转为红方(ENEMY=2, 仅红血条不变色), 退出则恢复蓝方(ALLY=1)
-    if (EntitySide(u) != targetSide)
+    if (!IsTokenUnit(u))
     {
+        void *cd = *(void **)((const char *)u + g_offCharData);
+        uint32_t cardUid = SObjReadable(cd) ? *(const uint32_t *)((const char *)cd + 0x6C) : 0;
+        if (cardUid) SetDuelCardEntry(cardUid, faction, FindDuelStats(uid));
+    }
+
+    // 所有干员（含参战阵营1~4）底层始终保持原生蓝方(ALLY=1)，绝不切入 ENEMY(2)，彻底保证技能/天赋/再部署原生运行
+    if (EntitySide(u) != 1)
+    {
+        int allySide = 1;
         MethodInfo *mSw = g_mUnitSwitchSide ? g_mUnitSwitchSide : g_mEntitySwitchSide;
         if (mSw)
         {
-            void *sa[1] = { &targetSide };
+            void *sa[1] = { &allySide };
             ir::Invoke(mSw, u, sa);
         }
         void *bc = SReadSingleton(g_kBc);
         void *um = SMonoAlive(bc) ? *(void **)((const char *)bc + g_offBcUnitMgr) : nullptr;
         if (SObjReadable(um) && g_mUmUnreg && g_mUmReg)
         {
-            void *ua = *(void **)((const char *)um + (faction > 0 ? g_offUmEnemies : g_offUmChars));
+            void *ua = *(void **)((const char *)um + g_offUmChars);
             if (!HasInUnorderedArray(ua, u))
             {
                 void *uaArgs[1] = { u };
@@ -3217,7 +3549,8 @@ static void SetUnitDuelFaction(void *u, int faction, int depth)
             }
         }
     }
-    SyncEntityLayerToSide(u, targetSide);
+    SyncEntityLayerToSide(u, 1);
+    InterlockedExchange(&g_hpBarForceRefresh, 1);
 
     if (faction > 0)
     {
@@ -3350,12 +3683,14 @@ static void ExecuteDuelCfgReqOnGameThread(const SbDuelCfgReq &req)
     bool hpMulChanged = (req.hpMul > 0.0f && req.hpMul != g_duelHpMul);
     if (req.hpMul > 0.0f) g_duelHpMul = req.hpMul;
     if (req.initSpPct >= -1) g_duelInitSpPct = req.initSpPct;
-    if (req.autoSkill >= 0) g_duelAutoSkill = req.autoSkill;
+    const bool autoSkChanged = (req.autoSkill >= 0);
+    if (autoSkChanged) InterlockedExchange(&g_duelAutoSkill, req.autoSkill & 0x1F);
 
     if (req.on >= 0)
     {
         const bool turnOn = (req.on != 0);
         InterlockedExchange(&g_duelOn, turnOn ? 1 : 0);
+        InterlockedExchange(&g_hpBarForceRefresh, 1);
         if (turnOn)
         {
             InterlockedExchange(&g_wavePaused, 1);
@@ -3370,7 +3705,7 @@ static void ExecuteDuelCfgReqOnGameThread(const SbDuelCfgReq &req)
                 for (int i = 0; i < cn; ++i)
                     if (GetUnitDuelFaction(chars[i]) > 0) ApplyDuelPrepBuff(chars[i], true);
             }
-            SetSbMsg("斗蛐蛐模式已开启（请为场上干员划分阵营并点「开始对决」）");
+            SetSbMsg("斗蛐蛐模式已开启（底层保持原生蓝方 · 请为干员分配阵营1~4后点「开始对决」）");
         }
         else
         {
@@ -3386,13 +3721,17 @@ static void ExecuteDuelCfgReqOnGameThread(const SbDuelCfgReq &req)
             }
             g_duelEntryN = 0;
             g_duelStatsN = 0;
+            g_duelCardEntryN = 0;
+            memset(g_duelCardEntries, 0, sizeof(g_duelCardEntries));
             memset(g_duelFacAlive, 0, sizeof(g_duelFacAlive));
-            SetSbMsg("已退出斗蛐蛐模式，所有参战干员恢复蓝方与原版四维");
+            InterlockedExchange(&g_hpBarForceRefresh, 1);
+            SetSbMsg("已退出斗蛐蛐模式，所有参战干员恢复原版蓝血条与四维");
         }
     }
     else if (req.phase >= 0)
     {
         InterlockedExchange(&g_duelPhase, req.phase ? 1 : 0);
+        SetSbMsg(req.phase ? "对决阶段已设为战斗中" : "对决阶段已设为备战停火");
     }
     else if (hpMulChanged && g_duelOn)
     {
@@ -3406,6 +3745,46 @@ static void ExecuteDuelCfgReqOnGameThread(const SbDuelCfgReq &req)
         char msg[96];
         snprintf(msg, sizeof(msg), "已实时应用参战单位血量倍率 ×%.1f", g_duelHpMul);
         SetSbMsg(msg);
+    }
+    else if (hpMulChanged)
+    {
+        char msg[96];
+        snprintf(msg, sizeof(msg), "参战血量倍率已设为 ×%.1f（开启斗蛐蛐后生效）", g_duelHpMul);
+        SetSbMsg(msg);
+    }
+    else if (autoSkChanged)
+    {
+        const LONG m = InterlockedCompareExchange(&g_duelAutoSkill, 0, 0) & 0x1E;
+        if (m == 0) SetSbMsg("已关闭所有阵营自动开技");
+        else if (m == 0x1E) SetSbMsg("已开启全部阵营（1~4）自动开技");
+        else
+        {
+            char msg[96] = "自动开技托管：";
+            bool first = true;
+            for (int f = 1; f <= 4; ++f)
+            {
+                if (!(m & (1L << f))) continue;
+                char tmp[16];
+                snprintf(tmp, sizeof(tmp), "%s阵营%d", first ? "" : "、", f);
+                strncat(msg, tmp, sizeof(msg) - strlen(msg) - 1);
+                first = false;
+            }
+            SetSbMsg(msg);
+        }
+    }
+    else if (req.initSpPct >= -1)
+    {
+        if (req.initSpPct < 0) SetSbMsg("开打初始技力：保留当前");
+        else
+        {
+            char msg[64];
+            snprintf(msg, sizeof(msg), "开打初始技力已设为 %d%%", req.initSpPct);
+            SetSbMsg(msg);
+        }
+    }
+    else
+    {
+        SetSbMsg("斗蛐蛐配置已更新");
     }
 }
 
@@ -3423,11 +3802,12 @@ static void ExecuteDuelTeamReqOnGameThread(const SbDuelTeamReq &req)
 
     SetUnitDuelFaction(u, fac, 0);
 
+    static const char *const kFacColNames[5] = { "蓝", "红", "橙", "绿", "紫" };
     char id[48], nm[64];
     ReadEntityName(u, id, sizeof(id), nm, sizeof(nm), false);
     char msg[128];
-    if (fac > 0) snprintf(msg, sizeof(msg), "%s 已设为红方·阵营%d（红血条备战）", nm[0] ? nm : id, fac);
-    else         snprintf(msg, sizeof(msg), "%s 已退出擂台恢复为普通蓝方", nm[0] ? nm : id);
+    if (fac > 0) snprintf(msg, sizeof(msg), "%s 已加入阵营%d（%s血条备战）", nm[0] ? nm : id, fac, kFacColNames[fac]);
+    else         snprintf(msg, sizeof(msg), "%s 已退出擂台（未参战蓝血条）", nm[0] ? nm : id);
     SetSbMsg(msg);
     Log("[sb] 阵营设定 uid=%u (%s) -> faction=%d", req.uid, nm[0] ? nm : id, fac);
 }
@@ -3448,6 +3828,7 @@ static void ExecuteDuelStatsReqOnGameThread(const SbDuelStatsReq &req)
         RestoreUnitOrigStats(u);
         if (g_duelOn && GetUnitDuelFaction(u) > 0 && g_duelHpMul > 1.01f)
             ApplyDuelHpAndSp(u, g_duelHpMul, -1);
+        SyncDuelCardStatsForUnit(u);
         char msg[128];
         snprintf(msg, sizeof(msg), "%s 已恢复原版四维属性", nm[0] ? nm : id);
         SetSbMsg(msg);
@@ -3463,6 +3844,7 @@ static void ExecuteDuelStatsReqOnGameThread(const SbDuelStatsReq &req)
     if (req.res >= 0.0) { st->hasRes = 1; st->res = req.res; }
 
     ApplyUnitStatsNow(u, st, (g_duelOn && GetUnitDuelFaction(u) > 0) ? g_duelHpMul : 1.0f, req.hp >= 1.0);
+    SyncDuelCardStatsForUnit(u);
 
     char msg[160];
     snprintf(msg, sizeof(msg), "已更新 %s 四维（HP=%.0f 攻=%.0f 防=%.0f 抗=%.0f）",
@@ -3493,7 +3875,7 @@ static void ExecuteDuelActReqOnGameThread(const SbDuelActReq &req)
             if (GetUnitDuelFaction(chars[i]) > 0) ++duelistN;
         if (duelistN == 0)
         {
-            SetSbMsg("请先在下方将至少 2 名干员分到不同红方阵营后再点「开始对决」");
+            SetSbMsg("请先在下方将至少 2 名干员分到不同参战阵营（1~4）后再点「开始对决」");
             return;
         }
 
@@ -3549,8 +3931,11 @@ static void ExecuteDuelActReqOnGameThread(const SbDuelActReq &req)
         }
         g_duelEntryN = 0;
         g_duelStatsN = 0;
+        g_duelCardEntryN = 0;
+        memset(g_duelCardEntries, 0, sizeof(g_duelCardEntries));
+        InterlockedExchange(&g_hpBarForceRefresh, 1);
         char msg[96];
-        snprintf(msg, sizeof(msg), "已使 %d 个参战单位退赛并恢复为普通蓝方", restored);
+        snprintf(msg, sizeof(msg), "已使 %d 个参战单位退赛并恢复原版状态", restored);
         SetSbMsg(msg);
     }
 }
@@ -3684,8 +4069,14 @@ static void AutoDeployDuelTokens(void *bc, int pSide, void **chars, int cn, int 
         if (*(const int *)ent < 0) continue; // free entry
         void *tokCard = *(void **)(ent + 0x10);
         if (!SObjReadable(tokCard) || !g_kDeckTokCard || !SInherits(tokCard, g_kDeckTokCard)) continue;
+        if (*(const unsigned char *)((const char *)tokCard + 0x131) != 0) continue; // m_isExcludedFromBattle
         if (*(const unsigned char *)((const char *)tokCard + 0x1FE) != 0) continue; // m_notShowInDeck
         if (*(const unsigned char *)((const char *)tokCard + 0x200) != 0) continue; // m_isRallyPoint
+        if (g_mTokNotShowInDeck && UnboxBoolVal(ir::Invoke(g_mTokNotShowInDeck, tokCard, nullptr))) continue;
+        if (g_mCardIsHidden && UnboxBoolVal(ir::Invoke(g_mCardIsHidden, tokCard, nullptr))) continue;
+        if (g_mTokIsHiddenByState && UnboxBoolVal(ir::Invoke(g_mTokIsHiddenByState, tokCard, nullptr))) continue;
+        if (g_mCardIsShowInList && !UnboxBoolVal(ir::Invoke(g_mCardIsShowInList, tokCard, nullptr))) continue;
+        if (g_mCardIsShow && !UnboxBoolVal(ir::Invoke(g_mCardIsShow, tokCard, nullptr))) continue;
 
         void *tokData = *(void **)((const char *)tokCard + 0x20); // Card.m_data
         if (!SObjReadable(tokData)) continue;
@@ -3725,6 +4116,7 @@ static void AutoDeployDuelTokens(void *bc, int pSide, void **chars, int cn, int 
         if (hostIdx < 0) continue;
 
         int hostFac = locs[hostIdx].fac;
+        if (!DuelAutoSkOn(hostFac)) continue;
         int hostR   = locs[hostIdx].r;
         int hostC   = locs[hostIdx].c;
         uint32_t hostUid = EntityUid(locs[hostIdx].u);
@@ -3879,7 +4271,7 @@ static void MaintainDuelLoop()
             continue;
         }
 
-        if (g_duelPhase == 1 && g_duelAutoSkill > 0)
+        if (g_duelPhase == 1 && DuelAutoSkOn(fac))
         {
             if (!g_mCharHasSkill || !UnboxBoolVal(ir::Invoke(g_mCharHasSkill, u, nullptr))) continue;
             if (g_mCharIsInSkill && UnboxBoolVal(ir::Invoke(g_mCharIsInSkill, u, nullptr))) continue;
@@ -3927,7 +4319,7 @@ static void MaintainDuelLoop()
     for (int k = 0; k < 5; ++k) g_duelFacAlive[k] = fAlive[k];
     SbUnlock();
 
-    if (g_duelOn && g_duelPhase == 1 && g_duelAutoSkill > 0)
+    if (g_duelOn && g_duelPhase == 1 && (InterlockedCompareExchange(&g_duelAutoSkill, 0, 0) & 0x1E) != 0)
         AutoDeployDuelTokens(bc, pSide, chars, cn, cur);
 }
 
@@ -4028,31 +4420,37 @@ static void FinishDeployRuntimeChar()
                     }
                 }
 
-                if (SObjReadable(g_pendCharTokBcd) && g_kDeckTokCard && g_mTokCardCtor)
-                {
+                auto registerTokBcdOnDeck = [&](void *tbObj) -> uint32_t {
+                    if (!SObjReadable(tbObj) || !g_kDeckTokCard || !g_mTokCardCtor) return 0;
                     Il2CppObject *tokCard = api.il2cpp_object_new(g_kDeckTokCard);
-                    if (tokCard)
+                    if (!tokCard) return 0;
+                    void *ta2[2] = { tbObj, deck };
+                    ir::Invoke(g_mTokCardCtor, tokCard, ta2);
+                    if (g_mTokCardInit && SObjReadable(deckMods))
                     {
-                        void *ta2[2] = { g_pendCharTokBcd, deck };
-                        ir::Invoke(g_mTokCardCtor, tokCard, ta2);
-                        if (g_mTokCardInit && SObjReadable(deckMods))
-                        {
-                            void *ia[1] = { deckMods };
-                            ir::Invoke(g_mTokCardInit, tokCard, ia);
-                        }
-                        *(unsigned char *)((char *)tokCard + 0x1EC) = 1; // m_hostIsAlive
-                        tokUid = *(const uint32_t *)((const char *)g_pendCharTokBcd + 0x6C);
-                        if (tokUid && SObjReadable(cardMap))
-                        {
-                            MethodInfo *mSetCard = SFindMethod(*(Il2CppClass **)cardMap, "set_Item", 2);
-                            if (mSetCard) { void *sa[2] = { &tokUid, tokCard }; ir::Invoke(mSetCard, cardMap, sa); }
-                        }
-                        if (tokUid && SObjReadable(tokMap))
-                        {
-                            MethodInfo *mSetTok = SFindMethod(*(Il2CppClass **)tokMap, "set_Item", 2);
-                            if (mSetTok) { void *sa[2] = { &tokUid, tokCard }; ir::Invoke(mSetTok, tokMap, sa); }
-                        }
+                        void *ia[1] = { deckMods };
+                        ir::Invoke(g_mTokCardInit, tokCard, ia);
                     }
+                    *(unsigned char *)((char *)tokCard + 0x1EC) = 1; // m_hostIsAlive
+                    uint32_t tUid = *(const uint32_t *)((const char *)tbObj + 0x6C);
+                    if (tUid && SObjReadable(cardMap))
+                    {
+                        MethodInfo *mSetCard = SFindMethod(*(Il2CppClass **)cardMap, "set_Item", 2);
+                        if (mSetCard) { void *sa[2] = { &tUid, tokCard }; ir::Invoke(mSetCard, cardMap, sa); }
+                    }
+                    if (tUid && SObjReadable(tokMap))
+                    {
+                        MethodInfo *mSetTok = SFindMethod(*(Il2CppClass **)tokMap, "set_Item", 2);
+                        if (mSetTok) { void *sa[2] = { &tUid, tokCard }; ir::Invoke(mSetTok, tokMap, sa); }
+                    }
+                    return tUid;
+                };
+                if (SObjReadable(g_pendCharTokBcd))
+                    tokUid = registerTokBcdOnDeck(g_pendCharTokBcd);
+                for (int eti = 0; eti < g_pendCharExtraTokN && eti < 6; ++eti)
+                {
+                    uint32_t eu = registerTokBcdOnDeck(g_pendCharExtraTokBcds[eti]);
+                    if (!tokUid && eu) tokUid = eu;
                 }
 
                 void *sa[12] = {
@@ -4214,8 +4612,45 @@ static void ExecuteDeployCharReqOnGameThread(const SbDeployCharReq &req)
     memcpy((char *)adv + 0x30, &skillIdx, 4);           // skillIndex
     memcpy((char *)adv + 0x34, &skillLvl, 4);           // mainSkillLvl（1~10 直接传总技能等级，不能写入 CharMaster 的 masterInfos）
     void *nullPtr = nullptr;
-    memcpy((char *)adv + 0x38, &nullPtr, sizeof(void *)); // skinId
+    Il2CppString *skinStr = req.skinId[0] ? SNewStr(req.skinId) : nullptr;
+    memcpy((char *)adv + 0x38, &skinStr, sizeof(void *)); // skinId
     memcpy((char *)adv + 0x68, &nullPtr, sizeof(void *)); // masterInfos (保持为空)
+
+    // 模组选择：优先采用点格放干员指定的模组，未指定时自动沿用「干员改装」里的跨干员模组规则
+    char effEquipId[64] = { 0 };
+    char effEquipOwner[48] = { 0 };
+    int  effEquipLv = 0;
+    if (req.equipId[0] && req.equipLv >= 1)
+    {
+        snprintf(effEquipId, sizeof(effEquipId), "%s", req.equipId);
+        effEquipLv = (req.equipLv > 3) ? 3 : req.equipLv;
+        ArkGraftLookupEquipOwner(effEquipId, effEquipOwner, sizeof(effEquipOwner));
+    }
+    else
+    {
+        ArkGraftLookupEquipRule(req.charId, effEquipId, sizeof(effEquipId), &effEquipLv,
+                                effEquipOwner, sizeof(effEquipOwner));
+    }
+    if (effEquipId[0] && effEquipLv >= 1 && api.il2cpp_array_new)
+    {
+        if (!g_kUniqueEquipPair)
+        {
+            const ArkClassEntry *ce = ArkReflectFindClass("UniqueEquipPair");
+            if (ce && ce->klass) g_kUniqueEquipPair = ce->klass;
+        }
+        if (g_kUniqueEquipPair)
+        {
+            Il2CppString *eqStr = SNewStr(effEquipId);
+            _Il2CppArray *eqArr = eqStr ? api.il2cpp_array_new(g_kUniqueEquipPair, 1) : nullptr;
+            if (eqArr)
+            {
+                memcpy((char *)eqArr + 0x20, &eqStr, sizeof(void *));
+                memcpy((char *)eqArr + 0x28, &effEquipLv, sizeof(int));
+                void *eqPtr = eqArr;
+                memcpy((char *)adv + 0x58, &eqPtr, sizeof(void *)); // AdvancedCharacterInst.uniEquipIds
+            }
+        }
+    }
 
     ClearPendingCharDeployPins();
     g_pendCharInst = adv;
@@ -4226,6 +4661,8 @@ static void ExecuteDeployCharReqOnGameThread(const SbDeployCharReq &req)
     g_pendCharArg.pot = potRank + 1;
     g_pendCharArg.skill = (skillIdx >= 0 ? skillIdx : 0);
     g_pendCharArg.skillLvl = skillLvl;
+    snprintf(g_pendCharArg.equipId, sizeof(g_pendCharArg.equipId), "%s", effEquipId);
+    g_pendCharArg.equipLv = effEquipLv;
 
     // 计算 BattleCharacterData (+伴生召唤物 TokenData) 并预加载所需预制体资源
     int pSide = *(const int *)((const char *)bc + g_offBcPlayerSide);
@@ -4256,15 +4693,83 @@ static void ExecuteDeployCharReqOnGameThread(const SbDeployCharReq &req)
     }
     if (SObjReadable(tokBcd))
     {
+        // 防御性宿主绑定：确保动态构造的 TokenData 具备完整的宿主关联，避免 Deck._TryGetToken 跳过
+        if (SObjReadable(bcd))
+        {
+            const uint32_t hostUid = *(const uint32_t *)((const char *)bcd + 0x6C);
+            if (hostUid)
+            {
+                if (*(const unsigned char *)((const char *)tokBcd + 0x90) == 0)
+                    *(unsigned char *)((char *)tokBcd + 0x90) = 1;             // isToken
+                if (!SObjReadable(*(Il2CppString **)((const char *)tokBcd + 0x98)) && SObjReadable(cidStr))
+                    *(void **)((char *)tokBcd + 0x98) = (void *)cidStr;        // tokenOrHostKey
+                if (*(const uint32_t *)((const char *)tokBcd + 0xA0) == 0)
+                    *(uint32_t *)((char *)tokBcd + 0xA0) = hostUid;            // tokenOrHostUniqueId
+                if (*(const int *)((const char *)tokBcd + 0xA4) <= 0)
+                    *(int *)((char *)tokBcd + 0xA4) = 5;                       // tokenInitialCnt
+                Log("[sb] 召唤物宿主绑定 char=%s hostUid=%u", req.charId, hostUid);
+            }
+        }
         g_pendCharTokBcd = tokBcd;
         g_pendCharTokBcdPin = ArkGcPin(tokBcd);
     }
 
-    char paths[8][256];
+    // 同步应用「干员改装」里的跨干员技能缝合（含缝合技能伴生召唤物）
+    auto pushExtraTokBcd = [&](void *tbObj) {
+        if (!SObjReadable(tbObj) || g_pendCharExtraTokN >= 6) return;
+        g_pendCharExtraTokBcds[g_pendCharExtraTokN] = tbObj;
+        g_pendCharExtraTokPins[g_pendCharExtraTokN] = ArkGcPin((Il2CppObject *)tbObj);
+        ++g_pendCharExtraTokN;
+    };
+    if (SObjReadable(bcd))
+    {
+        void *graftTok = nullptr;
+        if (ArkGraftApplySkillToBcd(bcd, pSide, SObjReadable(levelData) ? levelData : nullptr, &graftTok) && SObjReadable(graftTok))
+            pushExtraTokBcd(graftTok);
+    }
+
+    // 收集「干员改装」里的天赋替换/复制规则所需预加载的来源干员预制体与伴生召唤物
+    char talSrcChars[8][48];
+    char talTokKeys[8][64];
+    int talSrcN = 0, talTokN = 0;
+    ArkDeployCollectTalentPreloadForChar(req.charId, talSrcChars, 8, &talSrcN, talTokKeys, 8, &talTokN);
+    if (SObjReadable(bcd) && talTokN > 0 && g_mBdcConvInternal)
+    {
+        const uint32_t hostUid = *(const uint32_t *)((const char *)bcd + 0x6C);
+        for (int ti = 0; ti < talTokN && g_pendCharExtraTokN < 6; ++ti)
+        {
+            if (!talTokKeys[ti][0]) continue;
+            Il2CppString *tks = SNewStr(talTokKeys[ti]);
+            if (!tks) continue;
+            bool bTrue = true, bFalse2 = false;
+            void *ca8[8] = { tks, nullptr, &bTrue, &bFalse2, nullptr, &bTrue, &pSide, SObjReadable(levelData) ? levelData : nullptr };
+            Il2CppObject *tb = ir::Invoke(g_mBdcConvInternal, nullptr, ca8);
+            if (SObjReadable(tb))
+            {
+                unsigned char one = 1;
+                memcpy((char *)tb + 0x90, &one, 1);
+                Il2CppString *hk = *(Il2CppString **)((const char *)bcd + 0x10);
+                memcpy((char *)tb + 0x98, &hk, sizeof(void *));
+                memcpy((char *)tb + 0xA0, &hostUid, 4);
+                int initCnt = 5;
+                memcpy((char *)tb + 0xA4, &initCnt, 4);
+                uint32_t tokUidNew = *(const uint32_t *)((const char *)tb + 0x6C);
+                if (*(const uint32_t *)((const char *)bcd + 0xA0) == 0 && tokUidNew != 0)
+                {
+                    Il2CppString *tk2 = *(Il2CppString **)((const char *)tb + 0x10);
+                    memcpy((char *)bcd + 0x98, &tk2, sizeof(void *));
+                    memcpy((char *)bcd + 0xA0, &tokUidNew, 4);
+                }
+                pushExtraTokBcd(tb);
+            }
+        }
+    }
+
+    char paths[24][256];
     int pathN = 0;
     memset(paths, 0, sizeof(paths));
     auto pushPath = [&](Il2CppObject *pObj) {
-        if (!SObjReadable(pObj) || pathN >= 8) return;
+        if (!SObjReadable(pObj) || pathN >= 24) return;
         char buf[256] = { 0 };
         SCsToUtf8((Il2CppString *)pObj, buf, sizeof(buf));
         if (!buf[0]) return;
@@ -4272,17 +4777,18 @@ static void ExecuteDeployCharReqOnGameThread(const SbDeployCharReq &req)
             if (strcmp(paths[i], buf) == 0) return;
         snprintf(paths[pathN++], 256, "%s", buf);
     };
-    auto collectBcdPaths = [&](Il2CppObject *dataObj, Il2CppString *fbId) {
+    auto collectBcdPaths = [&](Il2CppObject *dataObj, Il2CppString *fbId, bool isTok) {
         if (!SObjReadable(dataObj)) return;
         Il2CppString *dId = *(Il2CppString **)((const char *)dataObj + 0x10);
         Il2CppString *idForSkin = SObjReadable(dId) ? dId : fbId;
-        if (g_mCharResPath)
+        MethodInfo *mUnitPath = (isTok && g_mTokResPath) ? g_mTokResPath : g_mCharResPath;
+        if (mUnitPath)
         {
             Il2CppString *pk = *(Il2CppString **)((const char *)dataObj + 0x50); // prefabKey
             if (SObjReadable(pk) || SObjReadable(idForSkin))
             {
                 void *a1[1] = { SObjReadable(pk) ? pk : idForSkin };
-                pushPath(ir::Invoke(g_mCharResPath, nullptr, a1));
+                pushPath(ir::Invoke(mUnitPath, nullptr, a1));
             }
         }
         if (g_mSkillResPath)
@@ -4298,17 +4804,55 @@ static void ExecuteDeployCharReqOnGameThread(const SbDeployCharReq &req)
                 }
             }
         }
-        if (g_mSkinResPath && SObjReadable(idForSkin))
+        void *skd = *(void **)((const char *)dataObj + 0x60); // skinData
+        if (SObjReadable(skd))
         {
-            void *skd = *(void **)((const char *)dataObj + 0x60); // skinData
-            if (SObjReadable(skd))
+            const bool owPrefab = (*(const unsigned char *)((const char *)skd + 0x80) != 0); // m_battleSkin.overwritePrefab
+            Il2CppString *bsk = *(Il2CppString **)((const char *)skd + 0x88); // m_battleSkin.skinOrPrefabId
+            if (SObjReadable(bsk))
             {
-                Il2CppString *bsk = *(Il2CppString **)((const char *)skd + 0x88); // m_battleSkin.skinOrPrefabId
-                if (SObjReadable(bsk))
+                if (g_mSkinResPath && SObjReadable(idForSkin))
                 {
                     int skType = 0; // SkinType.CHARACTER
                     void *a3[3] = { &skType, bsk, idForSkin };
                     pushPath(ir::Invoke(g_mSkinResPath, nullptr, a3));
+                }
+                if (owPrefab && mUnitPath)
+                {
+                    void *a1[1] = { bsk };
+                    pushPath(ir::Invoke(mUnitPath, nullptr, a1));
+                }
+            }
+        }
+        // 预加载模组（UniEquip）的独立 resKey 预制体
+        if (g_mEquipResPath)
+        {
+            void *ueList = *(void **)((const char *)dataObj + 0x130); // List<UniEquip>
+            if (SObjReadable(ueList) && api.il2cpp_class_get_field_from_name && api.il2cpp_field_get_offset)
+            {
+                Il2CppClass *uc = *(Il2CppClass **)ueList;
+                FieldInfo *fi = api.il2cpp_class_get_field_from_name(uc, "_items");
+                FieldInfo *fs = api.il2cpp_class_get_field_from_name(uc, "_size");
+                if (fi && fs)
+                {
+                    void *uArr = *(void **)((const char *)ueList + api.il2cpp_field_get_offset(fi));
+                    const int uN = *(const int *)((const char *)ueList + api.il2cpp_field_get_offset(fs));
+                    if (SObjReadable(uArr) && uN > 0 && uN <= 16)
+                    {
+                        void **uItems = (void **)((const char *)uArr + 0x20);
+                        for (int ui = 0; ui < uN; ++ui)
+                        {
+                            if (!SObjReadable(uItems[ui])) continue;
+                            void *ed = *(void **)((const char *)uItems[ui] + 0x10); // BattleUniEquipData
+                            if (!SObjReadable(ed)) continue;
+                            Il2CppString *rk = *(Il2CppString **)((const char *)ed + 0x10); // resKey
+                            if (SObjReadable(rk))
+                            {
+                                void *a1[1] = { rk };
+                                pushPath(ir::Invoke(g_mEquipResPath, nullptr, a1));
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -4316,20 +4860,47 @@ static void ExecuteDeployCharReqOnGameThread(const SbDeployCharReq &req)
 
     if (SObjReadable(bcd))
     {
-        collectBcdPaths(bcd, cidStr);
-        if (SObjReadable(tokBcd)) collectBcdPaths(tokBcd, cidStr);
+        collectBcdPaths(bcd, cidStr, false);
+        if (SObjReadable(tokBcd)) collectBcdPaths(tokBcd, cidStr, true);
+        for (int eti = 0; eti < g_pendCharExtraTokN; ++eti)
+            collectBcdPaths((Il2CppObject *)g_pendCharExtraTokBcds[eti], cidStr, true);
     }
     else if (g_mCharResPath)
     {
         void *a1[1] = { cidStr };
         pushPath(ir::Invoke(g_mCharResPath, nullptr, a1));
     }
+    // 预加载跨干员模组原属干员的预制体（支持 TALENT_DATA_ONLY）
+    if (effEquipOwner[0] && strcmp(effEquipOwner, req.charId) != 0 && g_mCharResPath)
+    {
+        Il2CppString *os = SNewStr(effEquipOwner);
+        if (os) { void *a1[1] = { os }; pushPath(ir::Invoke(g_mCharResPath, nullptr, a1)); }
+    }
+    // 预加载天赋替换/复制规则来源干员预制体 & 伴生召唤物预制体
+    if (g_mCharResPath)
+    {
+        for (int i = 0; i < talSrcN; ++i)
+        {
+            Il2CppString *ss = SNewStr(talSrcChars[i]);
+            if (ss) { void *a1[1] = { ss }; pushPath(ir::Invoke(g_mCharResPath, nullptr, a1)); }
+        }
+    }
+    if (g_mTokResPath)
+    {
+        for (int i = 0; i < talTokN; ++i)
+        {
+            Il2CppString *ts = SNewStr(talTokKeys[i]);
+            if (ts) { void *a1[1] = { ts }; pushPath(ir::Invoke(g_mTokResPath, nullptr, a1)); }
+        }
+    }
 
     uint32_t bcdUidLog = SObjReadable(bcd) ? *(const uint32_t *)((const char *)bcd + 0x6C) : 0;
     uint32_t tokUidLog = SObjReadable(tokBcd) ? *(const uint32_t *)((const char *)tokBcd + 0x6C) : 0;
-    Log("[sb] 动态部署预加载 char=%s bcd=%p(uid=%u) tok=%p(uid=%u) paths=%d",
-        req.charId, (void *)bcd, bcdUidLog, (void *)tokBcd, tokUidLog, pathN);
-    for (int i = 0; i < pathN && g_pendCharLoadN < 8; ++i)
+    Log("[sb] 动态部署预加载 char=%s skin=%s equip=%s(Lv%d,own=%s) bcd=%p(uid=%u) tok=%p(uid=%u) extraTok=%d talSrc=%d paths=%d",
+        req.charId, req.skinId[0] ? req.skinId : "(默认)",
+        effEquipId[0] ? effEquipId : "(无)", effEquipLv, effEquipOwner[0] ? effEquipOwner : "-",
+        (void *)bcd, bcdUidLog, (void *)tokBcd, tokUidLog, g_pendCharExtraTokN, talSrcN, pathN);
+    for (int i = 0; i < pathN && g_pendCharLoadN < 24; ++i)
     {
         Log("[sb]   path[%d]=%s", i, paths[i]);
         Il2CppString *ps = SNewStr(paths[i]);
@@ -4876,8 +5447,9 @@ void ArkSandboxReady()
         g_mTileGetPass = SFindMethod(kTile, "get_passableMask", 0);
         g_mTileIsStart = SFindMethod(kTile, "get_isStartPosTile", 0);
         g_mTileIsEnd   = SFindMethod(kTile, "get_isEndPosTile", 0);
-        g_mTileGetKey  = SFindMethod(kTile, "get_tileKey", 0);
-        g_mTileGetChar = SFindMethod(kTile, "GetCharacter", 0);
+        g_mTileGetKey    = SFindMethod(kTile, "get_tileKey", 0);
+        g_mTileGetChar   = SFindMethod(kTile, "GetCharacter", 0);
+        g_mTileIsLowland = SFindMethod(kTile, "get_isLowland", 0);
     }
 
     Il2CppClass *kResRouter = SFindClass("Torappu.Battle.ResourceRouter", "Torappu.Battle", "ResourceRouter");
@@ -4886,6 +5458,8 @@ void ArkSandboxReady()
     {
         g_mEnemyResPath = SFindMethod(kResRouter, "GetEnemyPath", 1);
         g_mCharResPath  = SFindMethod(kResRouter, "GetCharacterPath", 1);
+        g_mTokResPath   = SFindMethod(kResRouter, "GetTokenPath", 1);
+        g_mEquipResPath = SFindMethod(kResRouter, "GetEquipPath", 1);
         g_mSkillResPath = SFindMethod(kResRouter, "GetSkillPath", 1);
         g_mSkinResPath  = SFindMethod(kResRouter, "GetSkinPath", 3);
     }
@@ -4935,7 +5509,10 @@ void ArkSandboxReady()
         if (!g_mConvRuntimeChar) g_mConvRuntimeChar = SFindMethod(g_kBattleDataConv, "TouchCharacterData", 4);
         g_mConvCharData    = findMethodWithParam0(g_kBattleDataConv, "ConvertToCharacterData", 5, "AdvancedCharacterInst");
         g_mConvTokenData   = findMethodWithParam0(g_kBattleDataConv, "ConvertToTokenDataOrNull", 4, "BattleCharacterData");
+        g_mBdcConvInternal = SFindMethod(g_kBattleDataConv, "_ConvertInternal", 8);
     }
+    if (const ArkClassEntry *ceUe = ArkReflectFindClass("UniqueEquipPair"))
+        g_kUniqueEquipPair = ceUe->klass;
     g_kDeck = SFindClass("Torappu.Battle.Deck", "Torappu.Battle", "Deck");
     if (g_kDeck)
     {
@@ -4968,6 +5545,11 @@ void ArkSandboxReady()
             g_mTokCardInit        = SFindMethod(g_kDeckTokCard, "Init", 1);
             g_mTokReadyNoCost     = SFindMethod(g_kDeckTokCard, "get_readyToSpawnWithoutCheckCost", 0);
             g_mTokIsMaxDeployed   = SFindMethod(g_kDeckTokCard, "get_isMaxDeployed", 0);
+            g_mTokNotShowInDeck   = SFindMethod(g_kDeckTokCard, "get_notShowInDeck", 0);
+            g_mCardIsHidden       = SFindMethod(g_kDeckTokCard, "get_isHidden", 0);
+            g_mTokIsHiddenByState = SFindMethod(g_kDeckTokCard, "get_isHiddenByCardState", 0);
+            g_mCardIsShowInList   = SFindMethod(g_kDeckTokCard, "get_isShowInCardList", 0);
+            g_mCardIsShow         = SFindMethod(g_kDeckTokCard, "get_isShow", 0);
             g_mCardCheckBuildable = SFindMethod(g_kDeckTokCard, "CheckBuildable", 4);
         }
     }
@@ -5040,6 +5622,20 @@ void ArkSandboxReady()
     if (g_kChar)
         hookM(SFindMethod(g_kChar, "_MoveLikeRespawn", 7), 0xAC75E0, (void *)DetourMoveLikeRespawn, &g_origMoveLikeRespawn);
 
+    Il2CppClass *kHpSlider  = SFindClass("Torappu.Battle.UI.UIHudCharHpSlider", "Torappu.Battle.UI", "UIHudCharHpSlider");
+    Il2CppClass *kTxtSlider = SFindClass("Torappu.UI.UITextSlider", "Torappu.UI", "UITextSlider");
+    if (kTxtSlider)
+    {
+        MethodInfo *mFill = SFindMethod(kTxtSlider, "SetFillAreaColor", 1);
+        if (mFill && *(void **)mFill) g_fnSliderSetFillColor = *(void **)mFill;
+    }
+    if (!g_fnSliderSetFillColor && ga) g_fnSliderSetFillColor = (void *)((char *)ga + 0x16FAD10);
+    if (kHpSlider || ga)
+    {
+        hookM(kHpSlider ? SFindMethod(kHpSlider, "SetHpSliderFillColorBySide", 0) : nullptr, 0x138F8E0, (void *)DetourCharHpSetColor, &g_origCharHpSetColor);
+        hookM(kHpSlider ? SFindMethod(kHpSlider, "UpdatePlugin", 0) : nullptr, 0x138FA50, (void *)DetourCharHpUpdate, &g_origCharHpUpdate);
+    }
+
     if (ga)
     {
         g_fnSnapGetEntity = (void *)((char *)ga + 0x109D720);
@@ -5065,7 +5661,7 @@ void ArkSandboxReady()
         if (!g_origAdvProjReset)     g_origAdvProjReset     = il2cpp::hook::Detour((void *)((char *)ga + 0xA82F70),  (void *)DetourAdvProjReset);
         if (!g_origSpawnMultiSide)   g_origSpawnMultiSide   = il2cpp::hook::Detour((void *)((char *)ga + 0x11E56C0), (void *)DetourSpawnMultiSide);
         if (!g_origSpawnTileSide)    g_origSpawnTileSide    = il2cpp::hook::Detour((void *)((char *)ga + 0x1291EB0), (void *)DetourSpawnTileSide);
-        if (!g_origWangCheckEnemies) g_origWangCheckEnemies = il2cpp::hook::Detour((void *)((char *)ga + 0xAB0AB0),  (void *)DetourWangCheckEnemies);
+        if (!g_origWangSortCmp)      g_origWangSortCmp      = il2cpp::hook::Detour((void *)((char *)ga + 0xAB0910),  (void *)DetourWangSortCmp);
     }
 
     Log("[sb] 就绪 hooks=(onTick=%p applyMod=%p calcDmg=%p range=%p tsVal=%p tsVal6=%p toInit=%p verify=%p verifyNoSide=%p verifyAdv=%p ifSide=%p elemPre=%p selTr=%p projVal=%p born=%p respawn=%p) deck=(%p card=%p tok=%p get=%p sp=%p)",
@@ -5083,8 +5679,10 @@ void ArkSandboxTick() {}
 void ArkSandboxPump()
 {
     if (InterlockedCompareExchange(&g_inSbPump, 1, 0) != 0) return;
+    const bool inBattle = g_kBc ? SMonoAlive(SReadSingleton(g_kBc)) : false;
+    const bool safe = (InterlockedCompareExchange(&g_sbSafeTick, 0, 0) != 0) || !inBattle;
 
-    if (InterlockedExchange(&g_waveBlockSyncReq, 0))
+    if (safe && InterlockedExchange(&g_waveBlockSyncReq, 0))
     {
         void *bc = SReadSingleton(g_kBc);
         void *sched = SMonoAlive(bc) ? *(void **)((const char *)bc + g_offBcSched) : nullptr;
@@ -5100,54 +5698,57 @@ void ArkSandboxPump()
         }
     }
 
-    if (InterlockedExchange(&g_dummyReq.pending, 0))
+    if (safe && InterlockedExchange(&g_dummyReq.pending, 0))
     {
         SbDummyReq req = g_dummyReq;
         ExecuteDummyReqOnGameThread(req);
     }
-    PollPendingDummy();
+    if (safe) PollPendingDummy();
 
-    if (InterlockedExchange(&g_deployCharReq.pending, 0))
+    if (safe && InterlockedExchange(&g_deployCharReq.pending, 0))
     {
         SbDeployCharReq req = g_deployCharReq;
         ExecuteDeployCharReqOnGameThread(req);
     }
-    PollPendingDeployChar();
+    if (safe) PollPendingDeployChar();
 
-    if (InterlockedExchange(&g_duelCfgReq.pending, 0))
+    if (safe && InterlockedExchange(&g_duelCfgReq.pending, 0))
     {
         SbDuelCfgReq req = g_duelCfgReq;
         ExecuteDuelCfgReqOnGameThread(req);
     }
-    if (InterlockedExchange(&g_duelTeamReq.pending, 0))
+    if (safe && InterlockedExchange(&g_duelTeamReq.pending, 0))
     {
         SbDuelTeamReq req = g_duelTeamReq;
         ExecuteDuelTeamReqOnGameThread(req);
     }
-    if (InterlockedExchange(&g_duelStatsReq.pending, 0))
+    if (safe && InterlockedExchange(&g_duelStatsReq.pending, 0))
     {
         SbDuelStatsReq req = g_duelStatsReq;
         ExecuteDuelStatsReqOnGameThread(req);
     }
-    if (InterlockedExchange(&g_duelActReq.pending, 0))
+    if (safe && InterlockedExchange(&g_duelActReq.pending, 0))
     {
         SbDuelActReq req = g_duelActReq;
         ExecuteDuelActReqOnGameThread(req);
     }
 
-    if (InterlockedExchange(&g_buffReq.pending, 0))
+    if (safe && InterlockedExchange(&g_buffReq.pending, 0))
     {
         SbBuffReq req = g_buffReq;
         ExecuteBuffReqOnGameThread(req);
     }
-    if (InterlockedExchange(&g_stripReq.pending, 0))
+    if (safe && InterlockedExchange(&g_stripReq.pending, 0))
     {
         SbStripReq req = g_stripReq;
         ExecuteStripReqOnGameThread(req);
     }
 
-    MaintainDummiesAndPersist();
-    MaintainDuelLoop();
+    if (safe)
+    {
+        MaintainDummiesAndPersist();
+        MaintainDuelLoop();
+    }
 
     // 仅当最近 4.5s 内有网页轮询时才每 250ms 刷新一次小地图快照
     const unsigned long now = GetTickCount();
@@ -5186,7 +5787,8 @@ int ArkWebSbStateJson(int includeTiles, char *out, int cap)
         "\"map\":{\"w\":%d,\"h\":%d",
         live ? 1 : 0, g_stepFreeze ? 1 : 0, g_wavePaused ? 1 : 0, curTick,
         g_allAllyTrueDmg ? 1 : 0, g_stripAllEnemy ? 1 : 0, g_stripPersistAll ? 1 : 0, emsg,
-        g_duelOn ? 1 : 0, g_duelPhase ? 1 : 0, g_duelHpMul, g_duelInitSpPct, g_duelAutoSkill,
+        g_duelOn ? 1 : 0, g_duelPhase ? 1 : 0, g_duelHpMul, g_duelInitSpPct,
+        (int)(InterlockedCompareExchange(&g_duelAutoSkill, 0, 0) & 0x1F),
         g_duelBlueAlive, g_duelRedAlive, g_duelFacAlive[1], g_duelFacAlive[2], g_duelFacAlive[3], g_duelFacAlive[4],
         g_mapW, g_mapH);
 
@@ -5330,34 +5932,43 @@ int ArkWebSbStrip(const char *target, int zeroDef, int persist, char *out, int c
 
 int ArkWebSbDuelCfg(int on, int phase, float hpMul, int initSpPct, int autoSkill, char *out, int cap)
 {
+    const LONG seq = SbMsgSeqNow();
     g_duelCfgReq.on        = on;
     g_duelCfgReq.phase     = phase;
     g_duelCfgReq.hpMul     = (hpMul > 0.0f) ? (hpMul > 100.0f ? 100.0f : hpMul) : -1.0f;
     g_duelCfgReq.initSpPct = (initSpPct >= -1 && initSpPct <= 100) ? initSpPct : -2;
-    g_duelCfgReq.autoSkill = (autoSkill >= 0 && autoSkill <= 2) ? autoSkill : -1;
+    g_duelCfgReq.autoSkill = (autoSkill >= 0 && autoSkill <= 31) ? autoSkill : -1;
     InterlockedExchange(&g_duelCfgReq.pending, 1);
+    SbWaitMsgSeq(seq, 300);
     return ArkWebSbStateJson(0, out, cap);
 }
 
 int ArkWebSbDuelTeam(uint32_t uid, int team, char *out, int cap)
 {
     if (!uid) return ArkWebSbStateJson(0, out, cap);
+    const LONG seq = SbMsgSeqNow();
     g_duelTeamReq.uid  = uid;
     g_duelTeamReq.team = team;
     InterlockedExchange(&g_duelTeamReq.pending, 1);
+    if (!SbWaitMsgSeq(seq, 300))
+        SetSbMsg("阵营设定已排队，将在下一战斗帧生效");
     return ArkWebSbStateJson(0, out, cap);
 }
 
 int ArkWebSbDuelAction(const char *action, char *out, int cap)
 {
+    const LONG seq = SbMsgSeqNow();
     snprintf(g_duelActReq.action, sizeof(g_duelActReq.action), "%s", (action && action[0]) ? action : "start");
     InterlockedExchange(&g_duelActReq.pending, 1);
+    if (!SbWaitMsgSeq(seq, 500))
+        SetSbMsg("指令已排队，将在下一战斗帧生效（若已暂停请先取消暂停）");
     return ArkWebSbStateJson(0, out, cap);
 }
 
 int ArkWebSbDuelStats(uint32_t uid, double hp, double atk, double def, double res, int reset, char *out, int cap)
 {
     if (!uid) return ArkWebSbStateJson(0, out, cap);
+    const LONG seq = SbMsgSeqNow();
     g_duelStatsReq.uid   = uid;
     g_duelStatsReq.hp    = hp;
     g_duelStatsReq.atk   = atk;
@@ -5365,11 +5976,14 @@ int ArkWebSbDuelStats(uint32_t uid, double hp, double atk, double def, double re
     g_duelStatsReq.res   = res;
     g_duelStatsReq.reset = reset ? 1 : 0;
     InterlockedExchange(&g_duelStatsReq.pending, 1);
+    if (!SbWaitMsgSeq(seq, 300))
+        SetSbMsg("属性修改已排队，将在下一战斗帧生效");
     return ArkWebSbStateJson(0, out, cap);
 }
 
 int ArkWebSbDeployChar(const char *charId, int phase, int level, int pot, int skill, int skillLvl,
-                       int row, int col, int dir, int team, char *out, int cap)
+                       int row, int col, int dir, int team, const char *skinId,
+                       const char *equipId, int equipLv, char *out, int cap)
 {
     if (!charId || !charId[0])
     {
@@ -5377,6 +5991,9 @@ int ArkWebSbDeployChar(const char *charId, int phase, int level, int pot, int sk
         return ArkWebSbStateJson(0, out, cap);
     }
     snprintf(g_deployCharReq.charId, sizeof(g_deployCharReq.charId), "%s", charId);
+    snprintf(g_deployCharReq.skinId, sizeof(g_deployCharReq.skinId), "%s", (skinId && skinId[0]) ? skinId : "");
+    snprintf(g_deployCharReq.equipId, sizeof(g_deployCharReq.equipId), "%s", (equipId && equipId[0]) ? equipId : "");
+    g_deployCharReq.equipLv  = (equipLv >= 0 && equipLv <= 3) ? equipLv : 0;
     g_deployCharReq.phase    = phase;
     g_deployCharReq.level    = level;
     g_deployCharReq.pot      = pot;

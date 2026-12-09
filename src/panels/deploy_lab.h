@@ -26,7 +26,7 @@ void ArkWebCmdSkinClear();       // 清空所有换肤规则
 void ArkWebCmdAcUnlock();      // 解锁卫戍协议全部「主题」
 void ArkWebCmdAcSelect(const char *id);   // 设置当前主题
 void ArkWebCmdAcBondList();               // 请求刷新盟约叠层列表（异步，结果进 ArkWebAcBondJson）
-void ArkWebCmdAcBondSet(const char *bondId, int n, int isTmp);   // 设置某条盟约的叠层
+void ArkWebCmdAcBondSet(const char *bondId, int persistVal, int tmpVal, int clearMode); // 指定永久/临时层数（<0=不改；clearMode=1清除覆盖）
 void ArkWebCmdAcBondBoost(int n);                                // 加层倍率（特质/技能触发的加层一起放大）
 void ArkWebCmdAcTraitBondAdd(int n);                             // 特质「持续叠加」每次的 +8 改成 n（0=还原）
 int  ArkWebAcBondJson(char *out, int cap);
@@ -49,9 +49,14 @@ int ArkWebAdvLoadBb(int descSel, char *out, int cap);
 int ArkWebAdvAddKey(const char *key, char *out, int cap);
 int ArkWebAdvWriteBb(int descSel, int spType, int skillType, int initSp, int spCost, float spRegen, const char *pairs, char *out, int cap);
 int ArkWebAdvSetTalent(int on, const char *srcCharId, char *out, int cap);
-int ArkWebAdvTalentRuleAdd(const char *targetId, const char *srcId, int talentIdx, char *out, int cap);
+int ArkWebAdvTalentRuleAdd(const char *targetId, const char *srcId, int talentIdx, int replaceSlot, char *out, int cap);
 int ArkWebAdvTalentRuleDel(int idx, int clearAll, char *out, int cap);
 int ArkWebAdvReset(char *out, int cap);
+
+// 供 sandbox_lab 动态部署时收集需要预加载的天赋来源干员与伴生召唤物
+void ArkDeployCollectTalentPreloadForChar(const char *charId,
+                                          char outSrcChars[][48], int maxChars, int *outCharN,
+                                          char outTokKeys[][64], int maxToks, int *outTokN);
 
 // 自定义攻击范围（15×15 网格编辑）
 int ArkWebAdvRangeOn(int on, char *out, int cap);

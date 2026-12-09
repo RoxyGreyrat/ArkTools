@@ -25,6 +25,7 @@
 #include "mod_config.h"
 #include "panels/deploy_lab.h"
 #include "panels/battle_tools.h"
+#include "panels/graft_lab.h"
 
 /*@NSALIAS@*/namespace ir = il2cpp::runtime;
 
@@ -192,6 +193,7 @@ struct TalentRule
     char srcId[48];
     char srcName[64];
     int  talentIdx;         // -1 = 全部天赋, 0..3 = CharacterData.talents 下标
+    int  replaceSlot;       // -1 = 追加保留原天赋, -2 = 替换全部原天赋, 0..2 = 替换目标第 1..3 天赋
     char talentName[64];
     char prefabKey[48];
     char tokenKey[64];
@@ -240,6 +242,11 @@ static MethodInfo *g_mTalentPairUpdate = nullptr;
 static MethodInfo *g_mGoGetActiveSelf = nullptr;
 static MethodInfo *g_mGetCharPath = nullptr;
 static MethodInfo *g_mGetTokenPath = nullptr;
+static MethodInfo *g_mGetEquipPath = nullptr;
+static size_t      g_offCharDirTf = 0x368;   // Character._directionTransform
+static Il2CppClass *g_kEquipTalentData = nullptr;
+static void       *g_origAddEquipTalentData = nullptr;
+static void       *g_origReplaceTalentPrefab = nullptr;
 static MethodInfo *g_mResLoad = nullptr;
 static MethodInfo *g_mObjInst1 = nullptr;
 static MethodInfo *g_mObjInst2 = nullptr;
@@ -1575,14 +1582,15 @@ static void TalentSaveIni()
 {
     static char body[8192];
     size_t o = 0;
-    o += (size_t)snprintf(body + o, sizeof(body) - o, "; ArkTools 跨干员复制天赋规则（局外自动保存，格式：ruleN=目标charId|来源charId|天赋序号(-1=全部)）\r\n");
+    o += (size_t)snprintf(body + o, sizeof(body) - o, "; ArkTools 跨干员天赋改装规则（格式：ruleN=目标charId|来源charId|来源天赋(-1=全部)|替换模式(-1追加,-2全替,0~2替槽位)）\r\n");
     o += (size_t)snprintf(body + o, sizeof(body) - o, "enable=%d\r\n", g_copyTalent ? 1 : 0);
     const LONG n = g_talentRuleN;
     for (LONG i = 0; i < n && o + 200 < sizeof(body); ++i)
     {
         if (!g_talentRules[i].targetId[0] || !g_talentRules[i].srcId[0]) continue;
-        o += (size_t)snprintf(body + o, sizeof(body) - o, "rule%d=%s|%s|%d\r\n",
-                              (int)i, g_talentRules[i].targetId, g_talentRules[i].srcId, g_talentRules[i].talentIdx);
+        o += (size_t)snprintf(body + o, sizeof(body) - o, "rule%d=%s|%s|%d|%d\r\n",
+                              (int)i, g_talentRules[i].targetId, g_talentRules[i].srcId,
+                              g_talentRules[i].talentIdx, g_talentRules[i].replaceSlot);
     }
     IniWriteSection("TalentRules", body);
     Log("[talent] 已保存 %d 条规则到 arktools.ini [TalentRules]（enable=%d）", (int)n, g_copyTalent ? 1 : 0);
@@ -1634,7 +1642,15 @@ static void TalentLoadIni()
         char *s2 = b1 + 1;
         char *b2 = strchr(s2, '|');
         int idx = -1;
-        if (b2) { *b2 = 0; idx = atoi(b2 + 1); }
+        int rep = -1;
+        if (b2)
+        {
+            *b2 = 0;
+            char *s3 = b2 + 1;
+            char *b3 = strchr(s3, '|');
+            if (b3) { *b3 = 0; rep = atoi(b3 + 1); }
+            idx = atoi(s3);
+        }
         SkinTrim(v); SkinTrim(s2);
         if (!v[0] || !s2[0]) continue;
 
@@ -1643,6 +1659,7 @@ static void TalentLoadIni()
         snprintf(g_talentRules[ri].targetId, sizeof(g_talentRules[ri].targetId), "%s", v);
         snprintf(g_talentRules[ri].srcId, sizeof(g_talentRules[ri].srcId), "%s", s2);
         g_talentRules[ri].talentIdx = idx;
+        g_talentRules[ri].replaceSlot = rep;
         g_talentRules[ri].enabled = 1;
         InterlockedIncrement(&g_talentRuleN);
     }
@@ -5246,11 +5263,18 @@ static AcBondRow g_acBond[AC_BOND_MAX];
 static volatile LONG g_acBondN = 0;
 static volatile LONG g_acBondListReq = 0;
 static volatile LONG g_acBondSetReq = 0;
+static volatile LONG g_acBondSetTick = 0;
 static char g_acBondSetId[40] = { 0 };
-static volatile LONG g_acBondWant = 0;
-static volatile LONG g_acBondTmp = 0;
+static volatile LONG g_acBondWantPersist = -1;
+static volatile LONG g_acBondWantTmp = -1;
+static volatile LONG g_acBondClearMode = 0;
 static volatile LONG g_acBondResult = -1;
 static volatile LONG g_acBondOk = 0;
+static volatile LONG g_acInBattle = 0;
+static volatile LONG g_acWasInBattle = 0;
+static volatile LONG g_acRefreshIsSelf = 0;
+static void *g_acSelfSpdCached = nullptr;
+static volatile LONG g_acSelfIdxCached = -1;
 
 static Il2CppClass *g_acCenterCls = nullptr;
 static MethodInfo *g_mAcCenterInst = nullptr;   // AutoChessDataCenter.get_instanceOrNull
@@ -5265,6 +5289,18 @@ static MethodInfo *g_mAcBondActive = nullptr;   // BondIsActive
 static size_t g_offCenterPdm = 0xF8;
 static size_t g_offCenterSelfIdx = 0x38;
 static size_t g_offSceneActiveBonds = 0xA0;
+
+static Il2CppClass *g_kAcGameMgr = nullptr;
+static MethodInfo  *g_mAcGameMgrInst = nullptr;     // AutoChessGameManager.get_instanceOrNull(0)
+static size_t       g_offAcGmStatus = 0x38;         // AutoChessGameManager.gameStatus
+static Il2CppClass *g_kAcGameStatus = nullptr;
+static MethodInfo  *g_mAcStatusInst = nullptr;      // AutoChessGameStatus.get_instanceOrNull(0)
+static MethodInfo  *g_mAcInSelfBattle = nullptr;    // AutoChessGameStatus.get_inSelfBattleState(0)
+static MethodInfo  *g_mAcInBossBattle = nullptr;    // AutoChessGameStatus.get_inBossBattleState(0)
+static void        *g_origAcRefreshBoard = nullptr; // DataConverter.Refresh(BoardStatus, ScenePlayerRunTimeData)
+static void        *g_origAcRefreshPrep  = nullptr; // DataConverter.Refresh(PreparationStatus, ScenePlayerRunTimeData)
+static void        *g_origAcRefreshDep   = nullptr; // DataConverter.Refresh(PlayerDeploymentInfo, ScenePlayerRunTimeData)
+static void        *g_origAcRefreshBond  = nullptr; // DataConverter.Refresh(AutoChessBattleChessBondInfo, GarrisonBond)
 
 // ---------------------------------------------------------------
 // 卫戍主题缓存（实现在这里，因为要用上面的 g_mAcCenterInst）
@@ -5461,57 +5497,259 @@ static void AcThemeLoadFile()
 // 所以直接把这两个 getter 接管：无论底层数据怎么重建，判定读到的都是
 // 我们设定的值。同时仍调一次 AddBondCount，让 UI 原始数据尽量同步。
 // ---------------------------------------------------------------
-#define BOND_OVR_MAX 32
-static struct { char id[40]; int n; } g_bondOvr[BOND_OVR_MAX];
+#define BOND_OVR_MAX 64
+struct AcBondOvr
+{
+    char id[40];
+    int  deltaPersist;   // 永久层数差值偏移（不锁死数值，随原生加减同步变动）
+    int  deltaTmp;       // 临时层数差值偏移（战斗结束后自动清零）
+    int  onGb;           // 1 = 偏移已直接写在 GarrisonBond 上（getter 直接返回原值，不重复叠加）
+};
+static AcBondOvr g_bondOvr[BOND_OVR_MAX];
 static volatile LONG g_bondOvrN = 0;
 static void *g_origBondAll = nullptr;      // GetBondStackCount
+static void *g_origBondPersist = nullptr;  // GetBondStackPersistCount
+static void *g_origBondTmp = nullptr;      // GetBondStackTmpCount
 static void *g_origBondActive = nullptr;   // BondIsActive
 static volatile LONG g_bondHookTried = 0;
 
-static int BondOvrGet(const char *id, int *out)
+static void *AcFindGarrisonBond(void *spd, const char *bondId);
+
+static int ClampBond(int v)
 {
+    if (v < 0) return 0;
+    if (v > 999) return 999;
+    return v;
+}
+
+static int BondOvrFind(const char *id)
+{
+    if (!id || !id[0]) return -1;
     const int n = (int)g_bondOvrN;
     for (int i = 0; i < n; ++i)
-        if (strcmp(g_bondOvr[i].id, id) == 0) { *out = g_bondOvr[i].n; return 1; }
+        if (strcmp(g_bondOvr[i].id, id) == 0) return i;
+    return -1;
+}
+
+static void BondOvrRemoveAt(int idx)
+{
+    const int n = (int)g_bondOvrN;
+    if (idx < 0 || idx >= n) return;
+    for (int i = idx; i + 1 < n; ++i) g_bondOvr[i] = g_bondOvr[i + 1];
+    memset(&g_bondOvr[n - 1], 0, sizeof(g_bondOvr[n - 1]));
+    InterlockedExchange(&g_bondOvrN, n - 1);
+}
+
+static int BondOvrAddDelta(const char *id, int stepP, int stepT, int onGb)
+{
+    if (!id || !id[0]) return -1;
+    int idx = BondOvrFind(id);
+    if (idx < 0)
+    {
+        if (stepP == 0 && stepT == 0) return -1;
+        const int cnt = (int)g_bondOvrN;
+        if (cnt >= BOND_OVR_MAX) return -1;
+        idx = cnt;
+        memset(&g_bondOvr[idx], 0, sizeof(g_bondOvr[idx]));
+        snprintf(g_bondOvr[idx].id, sizeof(g_bondOvr[idx].id), "%s", id);
+        g_bondOvrN = cnt + 1;
+    }
+    g_bondOvr[idx].deltaPersist += stepP;
+    g_bondOvr[idx].deltaTmp += stepT;
+    if (g_bondOvr[idx].deltaPersist > 999)  g_bondOvr[idx].deltaPersist = 999;
+    if (g_bondOvr[idx].deltaPersist < -999) g_bondOvr[idx].deltaPersist = -999;
+    if (g_bondOvr[idx].deltaTmp > 999)      g_bondOvr[idx].deltaTmp = 999;
+    if (g_bondOvr[idx].deltaTmp < -999)     g_bondOvr[idx].deltaTmp = -999;
+    g_bondOvr[idx].onGb = onGb;
+    if (g_bondOvr[idx].deltaPersist == 0 && g_bondOvr[idx].deltaTmp == 0)
+    {
+        BondOvrRemoveAt(idx);
+        return -1;
+    }
+    return idx;
+}
+
+static void BondOvrRollbackGb(void *spd, const AcBondOvr &e)
+{
+    if (!e.onGb || !Plausible(spd)) return;
+    void *gb = AcFindGarrisonBond(spd, e.id);
+    if (!Plausible(gb)) return;
+    int np = ClampBond(*(int *)((char *)gb + 0x20) - e.deltaPersist);
+    int nt = ClampBond(*(int *)((char *)gb + 0x24) - e.deltaTmp);
+    *(int *)((char *)gb + 0x20) = np;
+    *(int *)((char *)gb + 0x24) = nt;
+    *(int *)((char *)gb + 0x28) = ClampBond(np + nt);
+}
+
+static void BondOvrClear(void *spd, const char *id)
+{
+    if (!id || !id[0])
+    {
+        const int n = (int)g_bondOvrN;
+        for (int i = 0; i < n; ++i) BondOvrRollbackGb(spd, g_bondOvr[i]);
+        InterlockedExchange(&g_bondOvrN, 0);
+        memset(g_bondOvr, 0, sizeof(g_bondOvr));
+        return;
+    }
+    int idx = BondOvrFind(id);
+    if (idx < 0) return;
+    BondOvrRollbackGb(spd, g_bondOvr[idx]);
+    BondOvrRemoveAt(idx);
+}
+
+static void BondOvrClearTmpOnBattleEnd(void *spd)
+{
+    const int n = (int)g_bondOvrN;
+    if (n <= 0) return;
+    int cleared = 0;
+    int w = 0;
+    for (int i = 0; i < n; ++i)
+    {
+        if (g_bondOvr[i].deltaTmp != 0)
+        {
+            if (g_bondOvr[i].onGb && Plausible(spd))
+            {
+                void *gb = AcFindGarrisonBond(spd, g_bondOvr[i].id);
+                if (Plausible(gb))
+                {
+                    int nt = ClampBond(*(int *)((char *)gb + 0x24) - g_bondOvr[i].deltaTmp);
+                    *(int *)((char *)gb + 0x24) = nt;
+                    *(int *)((char *)gb + 0x28) = ClampBond(*(int *)((char *)gb + 0x20) + nt);
+                }
+            }
+            g_bondOvr[i].deltaTmp = 0;
+            ++cleared;
+        }
+        if (g_bondOvr[i].deltaPersist != 0 || g_bondOvr[i].deltaTmp != 0)
+        {
+            if (w != i) g_bondOvr[w] = g_bondOvr[i];
+            ++w;
+        }
+    }
+    for (int i = w; i < n; ++i)
+        memset(&g_bondOvr[i], 0, sizeof(g_bondOvr[i]));
+    InterlockedExchange(&g_bondOvrN, w);
+    if (cleared > 0)
+        Log("[ac] 战斗结束，已清理 %d 项临时盟约偏移，保留 %d 项永久偏移", cleared, w);
+}
+
+static bool AcIsSelfSpd(void *self)
+{
+    if (!Plausible(self)) return false;
+    void *cached = g_acSelfSpdCached;
+    if (cached)
+    {
+        if (self == cached) return true;
+        const int si = (int)g_acSelfIdxCached;
+        if (si >= 0) return *(const int *)((const char *)self + 0x10) == si;
+    }
+    return true;
+}
+
+static void *AcGetGameManager()
+{
+    if (!g_mAcGameMgrInst) return nullptr;
+    void *gm = ir::Invoke(g_mAcGameMgrInst, nullptr, nullptr);
+    return Plausible(gm) ? gm : nullptr;
+}
+
+static int AcIsInBattle()
+{
+    void *st = nullptr;
+    if (void *gm = AcGetGameManager())
+        st = *(void **)((const char *)gm + g_offAcGmStatus);
+    else if (g_mAcStatusInst)
+        st = ir::Invoke(g_mAcStatusInst, nullptr, nullptr);
+    if (!Plausible(st)) return 0;
+    if (g_mAcInSelfBattle)
+    {
+        Il2CppObject *o = ir::Invoke(g_mAcInSelfBattle, st, nullptr);
+        if (o && UnboxBool(o)) return 1;
+    }
+    if (g_mAcInBossBattle)
+    {
+        Il2CppObject *o = ir::Invoke(g_mAcInBossBattle, st, nullptr);
+        if (o && UnboxBool(o)) return 1;
+    }
     return 0;
 }
 
-static void BondOvrSet(const char *id, int n)
+// GetBondStackPersistCount(bondId) → int
+// 当偏移已直接写入 GarrisonBond (onGb==1) 时直接透传原函数，确保数值随战局自然加减不锁死；
+// 仅在 GarrisonBond 尚未建立 (onGb==0) 时叠加差值兜底。
+static int DetourBondPersist(void *self, Il2CppString *bondId)
 {
-    const int cnt = (int)g_bondOvrN;
-    for (int i = 0; i < cnt; ++i)
-        if (strcmp(g_bondOvr[i].id, id) == 0) { g_bondOvr[i].n = n; return; }
-    if (cnt < BOND_OVR_MAX)
+    typedef int (*Fn)(void *, Il2CppString *);
+    Fn orig = (Fn)g_origBondPersist;
+    int base = orig ? orig(self, bondId) : 0;
+    if (g_bondOvrN > 0 && AcIsSelfSpd(self))
     {
-        snprintf(g_bondOvr[cnt].id, sizeof(g_bondOvr[cnt].id), "%s", id);
-        g_bondOvr[cnt].n = n;
-        g_bondOvrN = cnt + 1;
+        char id[40] = { 0 };
+        if (Plausible(bondId)) CsToUtf8(bondId, id, sizeof(id));
+        int idx = BondOvrFind(id);
+        if (idx >= 0 && !g_bondOvr[idx].onGb && g_bondOvr[idx].deltaPersist != 0)
+            return ClampBond(base + g_bondOvr[idx].deltaPersist);
     }
+    return base;
 }
 
-// GetBondStackCount(bondId) → int
+// GetBondStackTmpCount(bondId) → int
+static int DetourBondTmp(void *self, Il2CppString *bondId)
+{
+    typedef int (*Fn)(void *, Il2CppString *);
+    Fn orig = (Fn)g_origBondTmp;
+    int base = orig ? orig(self, bondId) : 0;
+    if (g_bondOvrN > 0 && AcIsSelfSpd(self))
+    {
+        char id[40] = { 0 };
+        if (Plausible(bondId)) CsToUtf8(bondId, id, sizeof(id));
+        int idx = BondOvrFind(id);
+        if (idx >= 0 && !g_bondOvr[idx].onGb && g_bondOvr[idx].deltaTmp != 0)
+            return ClampBond(base + g_bondOvr[idx].deltaTmp);
+    }
+    return base;
+}
+
+// GetBondStackCount(bondId) → int（永久 + 临时，上限 999 与原版 AddBondCount 一致）
 static int DetourBondAll(void *self, Il2CppString *bondId)
 {
     typedef int (*Fn)(void *, Il2CppString *);
-    Fn orig = (Fn)g_origBondAll;
-    char id[40] = { 0 };
-    if (Plausible(bondId)) CsToUtf8(bondId, id, sizeof(id));
-    int n = 0;
-    if (id[0] && BondOvrGet(id, &n)) return n;
-    return orig ? orig(self, bondId) : 0;
+    Fn origAll = (Fn)g_origBondAll;
+    Fn origP   = (Fn)g_origBondPersist;
+    Fn origT   = (Fn)g_origBondTmp;
+    if (g_bondOvrN > 0 && AcIsSelfSpd(self))
+    {
+        char id[40] = { 0 };
+        if (Plausible(bondId)) CsToUtf8(bondId, id, sizeof(id));
+        int idx = BondOvrFind(id);
+        if (idx >= 0 && !g_bondOvr[idx].onGb &&
+            (g_bondOvr[idx].deltaPersist != 0 || g_bondOvr[idx].deltaTmp != 0))
+        {
+            int p = ClampBond((origP ? origP(self, bondId) : 0) + g_bondOvr[idx].deltaPersist);
+            int t = ClampBond((origT ? origT(self, bondId) : 0) + g_bondOvr[idx].deltaTmp);
+            return ClampBond(p + t);
+        }
+    }
+    return origAll ? origAll(self, bondId) : 0;
 }
 
-// BondIsActive(bondId) → bool：覆盖表里有的盟约一律算激活，
-// 否则 _GetBondStackCnt 在 checkBondActive=true 时会直接跳过、层数白改。
+// BondIsActive(bondId) → bool
 static bool DetourBondActive(void *self, Il2CppString *bondId)
 {
     typedef bool (*Fn)(void *, Il2CppString *);
     Fn orig = (Fn)g_origBondActive;
-    char id[40] = { 0 };
-    if (Plausible(bondId)) CsToUtf8(bondId, id, sizeof(id));
-    int n = 0;
-    if (id[0] && BondOvrGet(id, &n)) return true;
-    return orig ? orig(self, bondId) : false;
+    bool base = orig ? orig(self, bondId) : false;
+    if (base) return true;
+    if (g_bondOvrN > 0 && AcIsSelfSpd(self))
+    {
+        char id[40] = { 0 };
+        if (Plausible(bondId)) CsToUtf8(bondId, id, sizeof(id));
+        int idx = BondOvrFind(id);
+        if (idx >= 0 && !g_bondOvr[idx].onGb &&
+            (g_bondOvr[idx].deltaPersist > 0 || g_bondOvr[idx].deltaTmp > 0))
+            return true;
+    }
+    return false;
 }
 
 // AddBondCount(bondId, count, isTmp, out result) —— 所有加层的共同出口。
@@ -5563,31 +5801,62 @@ static bool DetourAddBond(void *self, Il2CppString *bondId, int count, bool isTm
     typedef bool (*Fn)(void *, Il2CppString *, int, bool, int *);
     Fn orig = (Fn)g_origAddBond;
     const int boost = (int)g_bondBoost;
+    int effCount = count;
+    if (boost > 1 && count > 0 && count < 100000)
+        effCount = count * boost;
 
-    // boost = 1（默认）→ 完全旁观：不记日志、不改 count、不碰字段，直接转原函数。
-    // 这样「霍尔海雅开技能 +8」走的还是游戏原生路径，行为和我们没装 mod 时一致。
-    if (boost <= 1 || count <= 0 || count >= 100000)
-        return orig ? orig(self, bondId, count, isTmp, result) : false;
-
+    int ovrIdx = -1;
+    int hasPendingOvr = 0;
     char id[40] = { 0 };
-    if (Plausible(bondId)) CsToUtf8(bondId, id, sizeof(id));
-    count *= boost;
-
-    const bool ok = orig ? orig(self, bondId, count, isTmp, result) : false;
-
-    // ★ 不再手动补写字段。
-    //   AcManualAddBond 会绕过游戏校验直接改 GarrisonBond 的
-    //   isActive / stackPersistCnt / stackCnt，改完 isActive 与 charCnt 对不上，
-    //   游戏后续按这组数据结算时就会崩——表现是「放技能那一瞬间闪退」。
-    //   ok=0 就放弃：未激活的盟约本来就加不进去，这是游戏设计，不该硬改。
-
+    if (g_bondOvrN > 0 && count > 0 && count < 100000 && AcIsSelfSpd(self) && Plausible(bondId))
     {
+        CsToUtf8(bondId, id, sizeof(id));
+        ovrIdx = BondOvrFind(id);
+        if (ovrIdx >= 0)
+        {
+            hasPendingOvr = isTmp ? (g_bondOvr[ovrIdx].deltaTmp != 0) : (g_bondOvr[ovrIdx].deltaPersist != 0);
+            if (hasPendingOvr)
+            {
+                void *gb = AcFindGarrisonBond(self, id);
+                if (Plausible(gb))
+                {
+                    int *slot = (int *)((char *)gb + (isTmp ? 0x24 : 0x20));
+                    // 原版 AddBondCount 在当前层数已达 999 时会因 r9d==999 直接返回 false，
+                    // 导致外层跳过 ReqAddBondStackCount；临时退 1 使其正常返回 true 并把 999 上报给服务端。
+                    if (*slot >= 999) *slot = 998;
+                }
+            }
+        }
+    }
+
+    const bool ok = orig ? orig(self, bondId, effCount, isTmp, result) : false;
+
+    // 与「倍数叠层」同原理：外层 AutoChessGarrisonManager.AddBondStackCount 随即会用
+    // 真实触发棋子的 sourceInstId + 原始合法 addCount + 本次 result(totalCount) 上报服务端。
+    // 服务端据此真实保存 totalCount；此处清掉已合入的本地偏移，避免战后刷新时重复叠加。
+    if (ok && hasPendingOvr && ovrIdx >= 0)
+    {
+        const int idx2 = BondOvrFind(id);
+        if (idx2 >= 0)
+        {
+            if (isTmp) g_bondOvr[idx2].deltaTmp = 0;
+            else       g_bondOvr[idx2].deltaPersist = 0;
+            if (g_bondOvr[idx2].deltaPersist == 0 && g_bondOvr[idx2].deltaTmp == 0)
+                BondOvrRemoveAt(idx2);
+            Log("[ac] 借原生触发同步服务端 %s (tmp=%d, totalCount=%d)，已清本地待叠加偏移",
+                id, isTmp ? 1 : 0, result ? *result : -1);
+        }
+    }
+
+    if (boost > 1 && count > 0 && count < 100000)
+    {
+        if (!id[0] && Plausible(bondId)) CsToUtf8(bondId, id, sizeof(id));
         static int s_n = 0;
         if (s_n < 120)
         {
             ++s_n;
             Log("[ac] AddBondCount(%s, +%d, tmp=%d, boost=%d) ok=%d result=%d",
-                id, count, isTmp ? 1 : 0, boost, ok ? 1 : 0, result ? *result : -1);
+                id, effCount, isTmp ? 1 : 0, boost, ok ? 1 : 0, result ? *result : -1);
         }
     }
     return ok;
@@ -5669,20 +5938,23 @@ static void AcInstallBondHooks(Il2CppClass *kc)
 {
     if (InterlockedExchange(&g_bondHookTried, 1) || !kc) return;
     MethodInfo *mAll = ir::ClassMethod(kc, "GetBondStackCount", 1);
+    MethodInfo *mPer = ir::ClassMethod(kc, "GetBondStackPersistCount", 1);
+    MethodInfo *mTmp = ir::ClassMethod(kc, "GetBondStackTmpCount", 1);
     MethodInfo *mAct = ir::ClassMethod(kc, "BondIsActive", 1);
     MethodInfo *mAdd = ir::ClassMethod(kc, "AddBondCount", 4);
     void *fAll = mAll ? *(void **)mAll : nullptr;
+    void *fPer = mPer ? *(void **)mPer : nullptr;
+    void *fTmp = mTmp ? *(void **)mTmp : nullptr;
     void *fAct = mAct ? *(void **)mAct : nullptr;
     void *fAdd = mAdd ? *(void **)mAdd : nullptr;
     // 已经由启动时的 RVA 直钩装过就不要重复装（重复 hook 会套两层 detour）
-    if (fAll && !g_origBondAll)    g_origBondAll    = il2cpp::hook::Detour(fAll, (void *)DetourBondAll);
-    if (fAct && !g_origBondActive) g_origBondActive = il2cpp::hook::Detour(fAct, (void *)DetourBondActive);
-    if (fAdd && !g_origAddBond) g_origAddBond = il2cpp::hook::Detour(fAdd, (void *)DetourAddBond);
-    // ★ 已摘除：AutoChessAddBondStackCount.Execute(0x109D710) 的 hook。
-    //   它挂在技能施放路径上，而「+N 数值改写」的 UI 已经删掉（g_traitBondAdd 恒为 0），
-    //   留着只有风险没有收益。实测症状：技力条满、放技能前一瞬间闪退。
-    Log("[ac] 盟约 getter 钩子 count=%p active=%p add=%p (fn=%p/%p/%p)",
-        g_origBondAll, g_origBondActive, g_origAddBond, fAll, fAct, fAdd);
+    if (fAll && !g_origBondAll)     g_origBondAll     = il2cpp::hook::Detour(fAll, (void *)DetourBondAll);
+    if (fPer && !g_origBondPersist) g_origBondPersist = il2cpp::hook::Detour(fPer, (void *)DetourBondPersist);
+    if (fTmp && !g_origBondTmp)     g_origBondTmp     = il2cpp::hook::Detour(fTmp, (void *)DetourBondTmp);
+    if (fAct && !g_origBondActive)  g_origBondActive  = il2cpp::hook::Detour(fAct, (void *)DetourBondActive);
+    if (fAdd && !g_origAddBond)     g_origAddBond     = il2cpp::hook::Detour(fAdd, (void *)DetourAddBond);
+    Log("[ac] 盟约 getter 钩子 count=%p persist=%p tmp=%p active=%p add=%p",
+        g_origBondAll, g_origBondPersist, g_origBondTmp, g_origBondActive, g_origAddBond);
 }
 
 // 按索引取 ScenePlayerData（不依赖 center+0x38 的「自己索引」是否正确）
@@ -5709,6 +5981,8 @@ static void *AcSelfScenePlayerData()
     void *a[1] = { &idx };
     void *spd = ir::Invoke(g_mAcGetPlayerData, pdm, a);
     if (!Plausible(spd)) return nullptr;
+    g_acSelfSpdCached = spd;
+    InterlockedExchange(&g_acSelfIdxCached, *(const int *)((const char *)spd + 0x10));
     Il2CppClass *kc = *(Il2CppClass **)spd;
     AcInstallBondHooks(kc);
     if (!g_mAcAddBond)      g_mAcAddBond      = ir::ClassMethod(kc, "AddBondCount", 4);
@@ -5748,7 +6022,26 @@ static void DoAcBondList()
 {
     g_acBondN = 0;
     void *spd = AcSelfScenePlayerData();
-    if (!spd) { Log("[ac] 盟约：拿不到 ScenePlayerData（不在卫戍局内？）"); return; }
+    const int inB = spd ? AcIsInBattle() : 0;
+    InterlockedExchange(&g_acInBattle, inB);
+    if (inB)
+        InterlockedExchange(&g_acWasInBattle, 1);
+    else if (InterlockedExchange(&g_acWasInBattle, 0) != 0)
+        BondOvrClearTmpOnBattleEnd(spd);
+
+    static int s_lastLogState = -1;
+    static int s_lastLogN = -1;
+    static int s_lastLogAct = -1;
+    static int s_lastLogInB = -1;
+    if (!spd)
+    {
+        if (s_lastLogState != 0)
+        {
+            s_lastLogState = 0;
+            Log("[ac] 盟约：拿不到 ScenePlayerData（不在卫戍局内？）");
+        }
+        return;
+    }
     Il2CppApi &api = ir::Api();
 
     // (1) 已激活的：ScenePlayerData.activeBonds(+0xA0) → List<ActAutoChessBondInfo>
@@ -5810,8 +6103,6 @@ static void DoAcBondList()
             {
                 for (int i = 0; i < cnt && (int)g_acBondN < AC_BOND_MAX; ++i)
                 {
-                    // Dictionary.Entry { int hashCode; int next; TKey key; TValue value; }
-                    // string key 8 字节 → key@+0x08 value@+0x10，Entry 步长 0x18
                     char *e = (char *)entries + 0x20 + (size_t)i * 0x18;
                     if (*(int *)e < 0) continue;                       // 空闲槽
                     Il2CppString *k = *(Il2CppString **)(e + 0x08);
@@ -5843,120 +6134,233 @@ static void DoAcBondList()
             }
         }
     }
-    Log("[ac] 盟约 %d 条（激活 %d / 表内补充 %d；All=%p Add=%p Active=%p）",
-        (int)g_acBondN, activeCnt, added,
-        (void *)g_mAcBondAll, (void *)g_mAcAddBond, (void *)g_mAcBondActive);
+    if (s_lastLogState != 1 || s_lastLogN != (int)g_acBondN || s_lastLogAct != activeCnt || s_lastLogInB != inB)
+    {
+        s_lastLogState = 1;
+        s_lastLogN = (int)g_acBondN;
+        s_lastLogAct = activeCnt;
+        s_lastLogInB = inB;
+        Log("[ac] 盟约 %d 条（激活 %d / 表内补充 %d / inBattle=%d）",
+            (int)g_acBondN, activeCnt, added, inB);
+    }
 }
 
-static int AcReapplyBondOverride(void *spd);   // 定义在后面
+static void *AcFindGarrisonBond(void *spd, const char *bondId)
+{
+    if (!Plausible(spd) || !bondId || !bondId[0]) return nullptr;
+    void *list = *(void **)((const char *)spd + 0x98);   // ListDict<string, GarrisonBond> : List<KeyValuePair<string, GarrisonBond>>
+    if (!Plausible(list)) return nullptr;
+    Il2CppApi &api = ir::Api();
+    Il2CppClass *lc = *(Il2CppClass **)list;
+    FieldInfo *fi = api.il2cpp_class_get_field_from_name ? api.il2cpp_class_get_field_from_name(lc, "_items") : nullptr;
+    FieldInfo *fs = api.il2cpp_class_get_field_from_name ? api.il2cpp_class_get_field_from_name(lc, "_size") : nullptr;
+    if (!fi || !fs || !api.il2cpp_field_get_offset) return nullptr;
+    void *arr = *(void **)((const char *)list + api.il2cpp_field_get_offset(fi));
+    const int n = *(const int *)((const char *)list + api.il2cpp_field_get_offset(fs));
+    if (!Plausible(arr) || n <= 0 || n > 256) return nullptr;
+    int stride = api.il2cpp_array_element_size ? (int)api.il2cpp_array_element_size(*(Il2CppClass **)arr) : 16;
+    if (stride < 8 || stride > 64) stride = 16;
+    for (int i = 0; i < n; ++i)
+    {
+        const char *elem = (const char *)arr + 0x20 + (size_t)i * (size_t)stride;
+        void *gb = (stride >= 16) ? *(void **)(elem + 8) : *(void **)elem;
+        if (!Plausible(gb)) continue;
+        char id[40] = { 0 };
+        SkinTextOf(gb, 0x10, id, sizeof(id));
+        if (strcmp(id, bondId) == 0) return gb;
+    }
+    return nullptr;
+}
 
-static void DoAcBondSet()
+// 公共包装：BoardStatus / PreparationStatus / PlayerDeploymentInfo 三类刷新包的 +0x10 均为 uidIndex。
+// 仅在 uidIndex == 己方 playerIndex 时置位 g_acRefreshIsSelf，使内层 DetourAcRefreshBond 精确回填偏移。
+static void AcRunRefreshWithSelfFlag(void *origFn, void *from, void *to, void *mi)
+{
+    typedef void (*Fn)(void *, void *, void *);
+    Fn orig = (Fn)origFn;
+
+    if (g_bondOvrN > 0)
+    {
+        const int inB = AcIsInBattle();
+        InterlockedExchange(&g_acInBattle, inB);
+        if (inB)
+            InterlockedExchange(&g_acWasInBattle, 1);
+        else if (InterlockedExchange(&g_acWasInBattle, 0) != 0)
+            BondOvrClearTmpOnBattleEnd(AcSelfScenePlayerData());
+    }
+
+    int isSelf = 0;
+    if (g_bondOvrN > 0 && Plausible(from))
+    {
+        int si = (int)g_acSelfIdxCached;
+        if (si < 0)
+        {
+            void *spd = AcSelfScenePlayerData();
+            if (Plausible(spd)) si = *(const int *)((const char *)spd + 0x10);
+        }
+        const int uidIdx = *(const int *)((const char *)from + 0x10);
+        if (si >= 0 && uidIdx == si) isSelf = 1;
+    }
+
+    const LONG prev = InterlockedExchange(&g_acRefreshIsSelf, isSelf);
+    if (orig) orig(from, to, mi);
+    InterlockedExchange(&g_acRefreshIsSelf, prev);
+}
+
+static void DetourAcRefreshBoard(void *from, void *to, void *mi)
+{
+    AcRunRefreshWithSelfFlag(g_origAcRefreshBoard, from, to, mi);
+}
+
+static void DetourAcRefreshPrep(void *from, void *to, void *mi)
+{
+    AcRunRefreshWithSelfFlag(g_origAcRefreshPrep, from, to, mi);
+}
+
+static void DetourAcRefreshDep(void *from, void *to, void *mi)
+{
+    AcRunRefreshWithSelfFlag(g_origAcRefreshDep, from, to, mi);
+}
+
+// 钩住 DataConverter.Refresh(AutoChessBattleChessBondInfo from, GarrisonBond to)
+// orig 刚把服务端原始层数写入 to，我们在己方刷新时按差值叠加（raw + delta），
+// 既不会在战后回退，也不会把层数锁死在固定值，更不会重复累加或伪造网络包。
+static void DetourAcRefreshBond(void *from, void *to, void *mi)
+{
+    typedef void (*Fn)(void *, void *, void *);
+    Fn orig = (Fn)g_origAcRefreshBond;
+    if (orig) orig(from, to, mi);
+    if (!g_acRefreshIsSelf || g_bondOvrN <= 0 || !Plausible(to)) return;
+
+    char id[40] = { 0 };
+    SkinTextOf(to, 0x10, id, sizeof(id));
+    const int idx = BondOvrFind(id);
+    if (idx < 0) return;
+
+    const int rawP = *(const int *)((const char *)to + 0x20);
+    const int rawT = *(const int *)((const char *)to + 0x24);
+    const int p = ClampBond(rawP + g_bondOvr[idx].deltaPersist);
+    const int t = ClampBond(rawT + g_bondOvr[idx].deltaTmp);
+    const int s = ClampBond(p + t);
+    *(int *)((char *)to + 0x20) = p;
+    *(int *)((char *)to + 0x24) = t;
+    *(int *)((char *)to + 0x28) = s;
+    g_bondOvr[idx].onGb = 1;
+    Log("[ac] 刷新叠加偏移 %s: 原始(%d,%d) + 偏移(%+d,%+d) -> (%d,%d)",
+        id, rawP, rawT, g_bondOvr[idx].deltaPersist, g_bondOvr[idx].deltaTmp, p, t);
+}
+
+static void DoAcBondSet(bool onMainThread)
 {
     g_acBondResult = -1;
     g_acBondOk = 0;
-    if (!g_acBondSetId[0]) return;
+    const int clr = (int)g_acBondClearMode;
     void *spd = AcSelfScenePlayerData();
+    if (clr)
+    {
+        BondOvrClear(spd, g_acBondSetId[0] ? g_acBondSetId : nullptr);
+        if (Plausible(spd) && onMainThread && g_mAcRefreshBonds)
+            ir::Invoke(g_mAcRefreshBonds, spd, nullptr);
+        g_acBondOk = 1;
+        g_acBondResult = 0;
+        Log("[ac] 盟约偏移已清除：%s", g_acBondSetId[0] ? g_acBondSetId : "(全部)");
+        DoAcBondList();
+        return;
+    }
+    if (!g_acBondSetId[0]) return;
     if (!spd)
     {
-        Log("[ac] 盟约：拿不到 ScenePlayerData（不在卫戍局内），覆盖表未写入");
+        Log("[ac] 盟约：拿不到 ScenePlayerData（不在卫戍局内），未写入");
         return;
     }
     Il2CppString *s = NewStr(g_acBondSetId);
     if (!s) return;
-    const int want = (int)g_acBondWant;
-    const int isTmp = (int)g_acBondTmp;
+    const int wantP = (int)g_acBondWantPersist;
+    const int wantT = (int)g_acBondWantTmp;
 
-    // 先取原始层数（此时覆盖表还没写，hook 会放行到原函数）
-    const int cur = AcBondInt(g_mAcBondAll, spd, s);
-    // ★ 写覆盖表：这是真正「持久生效」的部分。
-    //   hook 之后 GetBondStackCount 直接返回这个值，数据同步重建底层也不影响。
-    BondOvrSet(g_acBondSetId, want);
-    const int delta = want - cur;
-    int res = 0;
-    int success = 0;
-    if (delta != 0 && g_mAcAddBond)
+    // 读取当前实际生效的层数（含既有偏移与战局内自然变动），按差值步进，绝不锁死数值
+    int curP = AcBondInt(g_mAcBondPersist, spd, s);
+    int curT = AcBondInt(g_mAcBondTmp, spd, s);
+    int effP = (wantP >= 0) ? ClampBond(wantP) : curP;
+    int effT = (wantT >= 0) ? ClampBond(wantT) : curT;
+    int stepP = effP - curP;
+    int stepT = effT - curT;
+
+    void *gb = AcFindGarrisonBond(spd, g_acBondSetId);
+    int touchedGb = 0;
+    int gbActive = 0;
+    if (Plausible(gb))
     {
-        int cnt = delta;
-        bool tmp = isTmp != 0;
-        void *a[4] = { s, &cnt, &tmp, &res };
-        Il2CppObject *ok = ir::Invoke(g_mAcAddBond, spd, a);
-        success = (ok && UnboxBool(ok)) ? 1 : 0;
-        if (success && g_mAcRefreshBonds) ir::Invoke(g_mAcRefreshBonds, spd, nullptr);
+        int np = ClampBond(*(int *)((char *)gb + 0x20) + stepP);
+        int nt = ClampBond(*(int *)((char *)gb + 0x24) + stepT);
+        int ns = ClampBond(np + nt);
+        *(int *)((char *)gb + 0x20) = np;
+        *(int *)((char *)gb + 0x24) = nt;
+        *(int *)((char *)gb + 0x28) = ns;
+        gbActive = (*(unsigned char *)((char *)gb + 0x1C)) ? 1 : 0;
+        touchedGb = 1;
+        effP = np; effT = nt;
     }
-    else if (delta == 0)
-    {
-        success = 1;
-        res = cur;
-    }
-    g_acBondOk = 1;                 // 覆盖表已写，getter 一定会返回 want
-    g_acBondResult = want;
-    // 主动写一次字段（只这一次，不轮询）：让直读 GarrisonBond 的效果计算也能看到新值。
-    AcReapplyBondOverride(spd);
-    Log("[ac] 盟约 %s -> %d 层（覆盖生效；底层AddBond 返回=%d，改动前=%d）",
-        g_acBondSetId, want, success, cur);
+
+    int idx = BondOvrAddDelta(g_acBondSetId, stepP, stepT, touchedGb);
+    const int effTot = ClampBond(effP + effT);
+
+    const int inB = AcIsInBattle();
+    InterlockedExchange(&g_acInBattle, inB);
+    if (inB) InterlockedExchange(&g_acWasInBattle, 1);
+
+    // 仅纯本地刷新 UI，严禁向服务端伪造 ReqAddBondStackCount（会触发服务端校验并立刻判负）
+    if (gbActive && g_mAcRefreshBonds && onMainThread)
+        ir::Invoke(g_mAcRefreshBonds, spd, nullptr);
+
+    g_acBondOk = 1;
+    g_acBondResult = effTot;
+    Log("[ac] 盟约 %s -> 永久=%d 临时=%d 总计=%d (步进 %+d/%+d, 累计偏移 %+d/%+d, gb=%d act=%d inBattle=%d)",
+        g_acBondSetId, effP, effT, effTot, stepP, stepT,
+        idx >= 0 ? g_bondOvr[idx].deltaPersist : 0,
+        idx >= 0 ? g_bondOvr[idx].deltaTmp : 0,
+        touchedGb, gbActive, inB);
+    DoAcBondList();
 }
 
 void ArkWebCmdAcBondList() { InterlockedExchange(&g_acBondListReq, 1); }
 
-// 把覆盖表里的层数直接写回 ScenePlayerData.garrisonBonds(+0x98) 的
-// GarrisonBond 字段。数据同步（UpdateData / 进战斗）会重建这些对象，
-// 所以由 pump 每 500ms 回写一次，好让「直读字段」的效果计算也看到新值。
-//   GarrisonBond: bondId+0x10  charCnt+0x18  isActive+0x1C
-//                 stackPersistCnt+0x20  stackTmpCnt+0x24  stackCnt+0x28
-static int AcReapplyBondOverride(void *spd)
+void ArkWebCmdAcBondSet(const char *bondId, int persistVal, int tmpVal, int clearMode)
 {
-    if (!g_bondOvrN || !Plausible(spd)) return 0;
-    void *list = *(void **)((const char *)spd + 0x98);   // garrisonBonds
-    if (!Plausible(list)) return 0;
-    Il2CppApi &api = ir::Api();
-    Il2CppClass *lc = *(Il2CppClass **)list;
-    FieldInfo *fi = api.il2cpp_class_get_field_from_name(lc, "_items");
-    FieldInfo *fs = api.il2cpp_class_get_field_from_name(lc, "_size");
-    if (!fi || !fs) return 0;
-    void *arr = *(void **)((const char *)list + api.il2cpp_field_get_offset(fi));
-    const int n = *(const int *)((const char *)list + api.il2cpp_field_get_offset(fs));
-    if (!Plausible(arr) || n <= 0 || n > 256) return 0;
-    int hit = 0;
-    for (int i = 0; i < n; ++i)
-    {
-        void *gb = ((void **)((char *)arr + 0x20))[i];
-        if (!Plausible(gb)) continue;
-        char id[40] = { 0 };
-        SkinTextOf(gb, 0x10, id, sizeof(id));
-        if (!id[0]) continue;
-        int want = 0;
-        if (!BondOvrGet(id, &want)) continue;
-        *(int *)((char *)gb + 0x20) = want;            // stackPersistCnt
-        *(int *)((char *)gb + 0x24) = 0;               // stackTmpCnt
-        *(int *)((char *)gb + 0x28) = want;            // stackCnt
-        *(unsigned char *)((char *)gb + 0x1C) = 1;     // isActive
-        ++hit;
-    }
-    return hit;
-}
-
-void ArkWebCmdAcBondSet(const char *bondId, int n, int isTmp)
-{
-    if (!bondId || !bondId[0]) return;
-    snprintf(g_acBondSetId, sizeof(g_acBondSetId), "%s", bondId);
-    g_acBondWant = n;
-    g_acBondTmp = isTmp ? 1 : 0;
+    snprintf(g_acBondSetId, sizeof(g_acBondSetId), "%s", (bondId && bondId[0]) ? bondId : "");
+    g_acBondWantPersist = persistVal;
+    g_acBondWantTmp = tmpVal;
+    g_acBondClearMode = clearMode ? 1 : 0;
     g_acBondResult = -1;
     g_acBondOk = 0;
+    InterlockedExchange(&g_acBondSetTick, (LONG)GetTickCount());
     InterlockedExchange(&g_acBondSetReq, 1);
+    ArkTaskPostMain([](void *) { ArkDeployPump(); }, nullptr, "web.acbondset");
 }
 
 int ArkWebAcBondJson(char *out, int cap)
 {
     const int n = (int)g_acBondN;
-    int w = snprintf(out, cap, "{\"ok\":1,\"n\":%d,\"boost\":%d,\"okSet\":%ld,\"result\":%ld,\"bonds\":[",
-                     n, (int)g_bondBoost, (long)g_acBondOk, (long)g_acBondResult);
-    for (int i = 0; i < n && w < cap - 400; ++i)
+    int w = snprintf(out, cap,
+                     "{\"ok\":1,\"n\":%d,\"boost\":%d,\"ovrN\":%d,\"inBattle\":%d,\"okSet\":%ld,\"result\":%ld,\"bonds\":[",
+                     n, (int)g_bondBoost, (int)g_bondOvrN, (int)g_acInBattle,
+                     (long)g_acBondOk, (long)g_acBondResult);
+    for (int i = 0; i < n && w < cap - 420; ++i)
     {
+        int oi = BondOvrFind(g_acBond[i].id);
+        int dP = (oi >= 0) ? g_bondOvr[oi].deltaPersist : 0;
+        int dT = (oi >= 0) ? g_bondOvr[oi].deltaTmp : 0;
+        int ovrP = (dP != 0) ? 1 : 0;
+        int ovrT = (dT != 0) ? 1 : 0;
+        char en[128], eid[64];
+        JsonEsc(en, sizeof(en), g_acBond[i].name);
+        JsonEsc(eid, sizeof(eid), g_acBond[i].id);
         w += snprintf(out + w, cap - w,
-            "%s{\"id\":\"%s\",\"name\":\"%s\",\"total\":%d,\"persist\":%d,\"tmp\":%d,\"noStack\":%d,\"active\":%d}",
-            i ? "," : "", g_acBond[i].id, g_acBond[i].name,
-            g_acBond[i].total, g_acBond[i].persist, g_acBond[i].tmp, g_acBond[i].noStack, g_acBond[i].active);
+            "%s{\"id\":\"%s\",\"name\":\"%s\",\"total\":%d,\"persist\":%d,\"tmp\":%d,"
+            "\"noStack\":%d,\"active\":%d,\"ovrP\":%d,\"ovrT\":%d,\"dP\":%d,\"dT\":%d}",
+            i ? "," : "", eid, en,
+            g_acBond[i].total, g_acBond[i].persist, g_acBond[i].tmp,
+            g_acBond[i].noStack, g_acBond[i].active, ovrP, ovrT, dP, dT);
     }
     w += snprintf(out + w, cap - w, "]}");
     return w;
@@ -7393,7 +7797,14 @@ static void *DetourGatherPlayerData(void *self, void *playerDataList)
 
     char srcIds[16][48];
     int srcN = 0;
-    if (g_copyTalent && g_talentRuleN > 0 && AcObjReadable(self) && AcObjReadable(playerDataList))
+    auto pushSrcId = [&](const char *cid) {
+        if (!cid || !cid[0] || srcN >= 16) return;
+        for (int i = 0; i < srcN; ++i)
+            if (strcmp(srcIds[i], cid) == 0) return;
+        snprintf(srcIds[srcN++], 48, "%s", cid);
+    };
+
+    if (AcObjReadable(self) && AcObjReadable(playerDataList))
     {
         void *levelData = nullptr;
         if (g_bcCls && g_offLevelData)
@@ -7413,7 +7824,30 @@ static void *DetourGatherPlayerData(void *self, void *playerDataList)
             {
                 void **pds = (void **)((const char *)arr + 0x20);
                 for (int i = 0; i < n; ++i)
-                    InjectCopiedTokensIntoPlayerData(pds[i], levelData, srcIds, &srcN, 16);
+                {
+                    if (g_copyTalent && g_talentRuleN > 0)
+                        InjectCopiedTokensIntoPlayerData(pds[i], levelData, srcIds, &srcN, 16);
+                    // 跨干员模组预加载：若队内干员配置了其他干员的模组，预加载原模组干员的预制体以支持 TALENT_DATA_ONLY
+                    if (AcObjReadable(pds[i]))
+                    {
+                        void *chars = *(void **)((const char *)pds[i] + 0x18);
+                        if (AcObjReadable(chars))
+                        {
+                            const int32_t cn = *(const int32_t *)((const char *)chars + 0x18);
+                            void **citems = (void **)((const char *)chars + 0x20);
+                            for (int32_t ci = 0; ci < cn && ci < 32; ++ci)
+                            {
+                                if (!AcObjReadable(citems[ci])) continue;
+                                char hid[48] = { 0 };
+                                CsToUtf8(*(Il2CppString **)((const char *)citems[ci] + 0x10), hid, sizeof(hid));
+                                if (!hid[0]) continue;
+                                char owns[4][48];
+                                int on = ArkGraftCollectEquipOwnersForChar(hid, owns, 4);
+                                for (int oi = 0; oi < on; ++oi) pushSrcId(owns[oi]);
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -7947,10 +8381,11 @@ static int CollectSrcTalentObjects(void *prefabBts, void *prefab, const char *or
     return matchCnt;
 }
 
-static void *MergeTalentListWithExtras(void *origList, void **extras, int extraN)
+static void *MergeTalentListWithExtras(void *origList, void **extras, int extraN,
+                                       bool dropAll = false, unsigned int dropMask = 0)
 {
     Il2CppApi &api = ir::Api();
-    if (extraN <= 0 || !api.il2cpp_object_new || !api.il2cpp_array_new) return origList;
+    if ((extraN <= 0 && !dropAll && dropMask == 0) || !api.il2cpp_object_new || !api.il2cpp_array_new) return origList;
     Il2CppClass *kl = AcObjReadable(origList) ? *(Il2CppClass **)origList : nullptr;
     if (!kl) return origList;
     FieldInfo *fi = api.il2cpp_class_get_field_from_name(kl, "_items");
@@ -7962,22 +8397,32 @@ static void *MergeTalentListWithExtras(void *origList, void **extras, int extraN
     void *arrA = *(void **)((const char *)origList + offI);
     const int nA = *(const int *)((const char *)origList + offS);
     if (!AcObjReadable(arrA) || nA < 0 || nA + extraN > 64) return origList;
+    void **srcA = (void **)((const char *)arrA + 0x20);
+    int keepN = 0;
+    void *kept[64];
+    if (!dropAll)
+    {
+        for (int i = 0; i < nA && keepN < 64; ++i)
+        {
+            if (i < 32 && ((dropMask >> i) & 1u) != 0) continue;
+            kept[keepN++] = srcA[i];
+        }
+    }
     Il2CppClass *kElem = api.il2cpp_class_get_element_class(*(Il2CppClass **)arrA);
     if (!kElem) kElem = g_kTalentData;
     if (!kElem) return origList;
-    _Il2CppArray *na = api.il2cpp_array_new(kElem, (il2cpp_array_size_t)(nA + extraN));
+    const int total = keepN + extraN;
+    _Il2CppArray *na = api.il2cpp_array_new(kElem, (il2cpp_array_size_t)(total > 0 ? total : 1));
     if (!na) return origList;
-    void **srcA = (void **)((const char *)arrA + 0x20);
     void **dst = (void **)((const char *)na + 0x20);
-    for (int i = 0; i < nA; ++i) dst[i] = srcA[i];
-    for (int i = 0; i < extraN; ++i) dst[nA + i] = extras[i];
+    for (int i = 0; i < keepN; ++i) dst[i] = kept[i];
+    for (int i = 0; i < extraN; ++i) dst[keepN + i] = extras[i];
     Il2CppObject *nl = api.il2cpp_object_new(kl);
     if (!nl) return origList;
     if (g_mergedTalentsPin && ArkGcUnpin) { ArkGcUnpin(g_mergedTalentsPin); g_mergedTalentsPin = 0; }
     if (ArkGcPin) g_mergedTalentsPin = ArkGcPin(nl);
     void *av = na;
     memcpy((char *)nl + offI, &av, sizeof(void *));
-    int total = nA + extraN;
     memcpy((char *)nl + offS, &total, sizeof(int));
     if (fv) { int z = 0; memcpy((char *)nl + api.il2cpp_field_get_offset(fv), &z, sizeof(int)); }
     return nl;
@@ -7988,47 +8433,16 @@ static void *GetUnitMountTransform(void *unit, void *fallbackTf, bool *outIsBody
     if (outIsBody) *outIsBody = false;
     if (!AcObjReadable(unit)) return fallbackTf;
 
-    if (g_offUnitCurMode && g_offModeBodyTf)
+    // 优先挂在 Character._directionTransform（+0x368）：
+    //   1) 随干员朝向旋转，方向型范围天赋（如薇薇安娜「燃烛施明」）四向均准确；
+    //   2) 不属于任何 UnitMode，切换技能形态（如史尔特尔 S3/银灰 S3）时绝不会被 SetActive(false) 关闭！
+    if (g_offCharDirTf)
     {
-        void *curMode = *(void **)((const char *)unit + g_offUnitCurMode);
-        if (AcObjReadable(curMode))
-        {
-            void *btf = *(void **)((const char *)curMode + g_offModeBodyTf);
-            if (AcObjReadable(btf))
-            {
-                if (outIsBody) *outIsBody = true;
-                return btf;
-            }
-        }
-    }
-    if (g_offUnitModes && g_offModeBodyTf)
-    {
-        void *modes = *(void **)((const char *)unit + g_offUnitModes);
-        if (AcObjReadable(modes))
-        {
-            const int32_t mn = *(const int32_t *)((const char *)modes + 0x18);
-            if (mn > 0)
-            {
-                void *mode0 = ((void **)((const char *)modes + 0x20))[0];
-                if (AcObjReadable(mode0))
-                {
-                    void *btf = *(void **)((const char *)mode0 + g_offModeBodyTf);
-                    if (AcObjReadable(btf))
-                    {
-                        if (outIsBody) *outIsBody = true;
-                        return btf;
-                    }
-                }
-            }
-        }
-    }
-    if (g_mUnitGetBodyTf)
-    {
-        Il2CppObject *btf = ir::Invoke(g_mUnitGetBodyTf, unit, nullptr);
-        if (AcObjReadable(btf))
+        void *dtf = *(void **)((const char *)unit + g_offCharDirTf);
+        if (AcObjReadable(dtf))
         {
             if (outIsBody) *outIsBody = true;
-            return btf;
+            return dtf;
         }
     }
     return fallbackTf;
@@ -8049,11 +8463,15 @@ static void MountCopiedTalentsForUnit(void *self, const char *charId, void **ioT
     void *extras[16];
     char extraKeys[16][96];
     int extraN = 0;
+    bool dropAll = false;
+    unsigned int dropMask = 0;
     const LONG rn = g_talentRuleN;
     for (LONG ri = 0; ri < rn && extraN < 16; ++ri)
     {
         const TalentRule &rule = g_talentRules[ri];
         if (!rule.enabled || strcmp(rule.targetId, charId) != 0) continue;
+        if (rule.replaceSlot == -2) dropAll = true;
+        else if (rule.replaceSlot >= 0 && rule.replaceSlot < 8) dropMask |= (1u << rule.replaceSlot);
 
         CharTalentInfo infos[8];
         const int tn = CollectCharTalents(rule.srcId, infos, 8, nullptr, nullptr, 0, nullptr, 0);
@@ -8234,9 +8652,368 @@ static void MountCopiedTalentsForUnit(void *self, const char *charId, void **ioT
 
     if (extraN > 0)
     {
-        void *merged = MergeTalentListWithExtras(*ioTalentsData, extras, extraN);
+        void *merged = MergeTalentListWithExtras(*ioTalentsData, extras, extraN, dropAll, dropMask);
         if (merged) *ioTalentsData = merged;
-        Log("[talent] _PreprocessTalents 挂载完成：%s 新增 %d 个天赋", charId, extraN);
+        Log("[talent] _PreprocessTalents 挂载完成：%s 新增 %d 个天赋 (dropAll=%d dropMask=0x%x)",
+            charId, extraN, dropAll ? 1 : 0, dropMask);
+    }
+}
+
+// 从 BattleCharacterData.uniEquipQueries (+0x128) 查找跨干员模组的原属干员 ownerId
+static bool FindCrossOpEquipOwnerInBcd(void *bcd, const char *charId, char *outOwner, int cap)
+{
+    if (outOwner && cap > 0) outOwner[0] = 0;
+    if (!AcObjReadable(bcd) || !charId || !charId[0]) return false;
+    Il2CppApi &api = ir::Api();
+    if (!api.il2cpp_class_get_field_from_name || !api.il2cpp_field_get_offset) return false;
+
+    void *qList = *(void **)((const char *)bcd + 0x128);
+    if (!AcObjReadable(qList)) return false;
+    FieldInfo *qFi = api.il2cpp_class_get_field_from_name(*(Il2CppClass **)qList, "_items");
+    FieldInfo *qFs = api.il2cpp_class_get_field_from_name(*(Il2CppClass **)qList, "_size");
+    if (!qFi || !qFs) return false;
+    void *qArr = *(void **)((const char *)qList + api.il2cpp_field_get_offset(qFi));
+    const int qN = *(const int *)((const char *)qList + api.il2cpp_field_get_offset(qFs));
+    if (!AcObjReadable(qArr) || qN <= 0 || qN > 8) return false;
+
+    int qStride = api.il2cpp_array_element_size ? (int)api.il2cpp_array_element_size(*(Il2CppClass **)qArr) : 16;
+    if (qStride < 8 || qStride > 32) qStride = 16;
+    for (int qi = 0; qi < qN; ++qi)
+    {
+        Il2CppString *ek = *(Il2CppString **)((const char *)qArr + 0x20 + (size_t)qi * (size_t)qStride);
+        if (!AcObjReadable(ek)) continue;
+        char eid[64] = { 0 };
+        CsToUtf8(ek, eid, sizeof(eid));
+        if (!eid[0]) continue;
+        char own[48] = { 0 };
+        if (ArkGraftLookupEquipOwner(eid, own, sizeof(own)) && own[0] && strcmp(own, charId) != 0)
+        {
+            if (outOwner && cap > 0) snprintf(outOwner, (size_t)cap, "%s", own);
+            return true;
+        }
+    }
+    return false;
+}
+
+// UniEquipUtil.AddEquipTalentData(battleChar, equip, level, phase, potential, equipTargetTypes, talentsData)
+// ★ 跨干员模组保底核心：
+//   游戏原版会以 prefabKey="1" 加入模组天赋，随后 BattleDataConverter._ConvertInternal 看到 "1" 已存在就会跳过接收者的原生 1 天赋！
+//   这里将跨干员模组新增的 EquipTalentData 克隆后重命名为 "arkeq_<ownerId>_<origKey>" 并清空 validModeIndices，
+//   从而 100% 保留接收者全部原天赋，并让模组天赋在所有技能形态下生效。
+static void DetourAddEquipTalentData(void *battleChar, void *equip, int level, int phase, int potential,
+                                     void *equipTargetTypes, void *talentsData, void *mi)
+{
+    typedef void (*Fn)(void *, void *, int, int, int, void *, void *, void *);
+    Fn orig = (Fn)g_origAddEquipTalentData;
+    if (!orig) return;
+
+    char charId[48] = { 0 }, ownerId[48] = { 0 };
+    bool isCrossOp = false;
+    if (AcObjReadable(battleChar))
+    {
+        CsToUtf8(*(Il2CppString **)((const char *)battleChar + 0x10), charId, sizeof(charId));
+        if (charId[0]) isCrossOp = FindCrossOpEquipOwnerInBcd(battleChar, charId, ownerId, sizeof(ownerId));
+    }
+
+    Il2CppApi &api = ir::Api();
+    int beforeN = 0;
+    size_t offItems = 0, offSize = 0;
+    if (isCrossOp && AcObjReadable(talentsData) && api.il2cpp_class_get_field_from_name && api.il2cpp_field_get_offset)
+    {
+        Il2CppClass *kl = *(Il2CppClass **)talentsData;
+        FieldInfo *fi = api.il2cpp_class_get_field_from_name(kl, "_items");
+        FieldInfo *fs = api.il2cpp_class_get_field_from_name(kl, "_size");
+        if (fi && fs)
+        {
+            offItems = api.il2cpp_field_get_offset(fi);
+            offSize  = api.il2cpp_field_get_offset(fs);
+            beforeN  = *(const int *)((const char *)talentsData + offSize);
+        }
+    }
+
+    orig(battleChar, equip, level, phase, potential, equipTargetTypes, talentsData, mi);
+
+    if (isCrossOp && offItems && offSize && g_mTalentDup && AcObjReadable(talentsData))
+    {
+        void *arr = *(void **)((const char *)talentsData + offItems);
+        const int afterN = *(const int *)((const char *)talentsData + offSize);
+        if (AcObjReadable(arr) && afterN > beforeN && afterN <= 64)
+        {
+            void **items = (void **)((const char *)arr + 0x20);
+            for (int i = beforeN; i < afterN; ++i)
+            {
+                void *td = items[i];
+                if (!AcObjReadable(td)) continue;
+                char pk[64] = { 0 };
+                CsToUtf8(*(Il2CppString **)((const char *)td + 0x20), pk, sizeof(pk));
+                if (!pk[0] || strncmp(pk, "arkeq_", 6) == 0) continue;
+                Il2CppObject *dup = ir::Invoke(g_mTalentDup, td, nullptr);
+                if (!AcObjReadable(dup)) continue;
+                char newKey[96];
+                snprintf(newKey, sizeof(newKey), "arkeq_%s_%s", ownerId, pk);
+                Il2CppString *nk = NewStr(newKey);
+                if (!nk) continue;
+                memcpy((char *)dup + 0x20, &nk, sizeof(void *));
+                if (g_kEquipTalentData && *(Il2CppClass **)dup == g_kEquipTalentData)
+                {
+                    void *nullPtr = nullptr;
+                    memcpy((char *)dup + 0x70, &nullPtr, sizeof(void *)); // validModeIndices = null（全形态生效）
+                }
+                items[i] = dup;
+                Log("[equip] 跨干员模组天赋重命名保留原天赋：%s <- %s (%s -> %s)", charId, ownerId, pk, newKey);
+            }
+        }
+    }
+}
+
+// UniEquipUtil.ReplaceTalentPrefab(unit, unitModes, equips, level, phase, potential, charDirection, onEquipProcessed)
+// ★ 跨干员模组时跳过原版 ReplaceTalentPrefab，防止它按同名 "1"/"2" 覆盖并摧毁接收者的原天赋组件；
+//   改由 MountCrossOpEquipTalentsForUnit 在 _directionTransform 上以追加方式挂载（含 TALENT 预制体与 TALENT_DATA_ONLY）。
+static void DetourReplaceTalentPrefab(void *unit, void *unitModes, void *equips, int level, int phase, int potential,
+                                      void *charDirection, void *onEquipProcessed, void *mi)
+{
+    typedef void (*Fn)(void *, void *, void *, int, int, int, void *, void *, void *);
+    Fn orig = (Fn)g_origReplaceTalentPrefab;
+    if (!orig) return;
+
+    if (AcObjReadable(unit))
+    {
+        void *bcd = SafeCharData(unit);
+        if (AcObjReadable(bcd))
+        {
+            char cid[48] = { 0 }, own[48] = { 0 };
+            CsToUtf8(*(Il2CppString **)((const char *)bcd + 0x10), cid, sizeof(cid));
+            if (cid[0] && FindCrossOpEquipOwnerInBcd(bcd, cid, own, sizeof(own)))
+            {
+                Log("[equip] 跨干员模组跳过原版 ReplaceTalentPrefab（保留 %s 原天赋，模组来自 %s）", cid, own);
+                return;
+            }
+        }
+    }
+    orig(unit, unitModes, equips, level, phase, potential, charDirection, onEquipProcessed, mi);
+}
+
+// 跨干员模组挂载（同时支持 target==TALENT(3) 独立预制体 与 target==TALENT_DATA_ONLY(4) 来源干员本体 BasicTalent）：
+//   1) 所有组件统一挂在 Character._directionTransform（不随 UnitMode 切换被禁用，开技能全形态生效）；
+//   2) 将 *ioTalentsData 重排为「接收者原天赋在前，跨干员模组天赋在后」。
+static void MountCrossOpEquipTalentsForUnit(void *self, void *bcd, const char *charId, void **ioTalentsData)
+{
+    if (!AcObjReadable(self) || !AcObjReadable(bcd) || !charId || !charId[0] || !ioTalentsData || !*ioTalentsData) return;
+    if (!g_mGetCharPath || !g_mResLoad || (!g_mObjInst1 && !g_mObjInst2) || !g_mCompGetGo || !g_mCompGetTf ||
+        !g_mGoGetComp || !g_mGoSetActive || !g_tBasicTalent || !g_mTalentDup || !g_mBtGetKey)
+        return;
+
+    Il2CppApi &api = ir::Api();
+    if (!api.il2cpp_class_get_field_from_name || !api.il2cpp_field_get_offset) return;
+
+    char ownerId[48] = { 0 };
+    if (!FindCrossOpEquipOwnerInBcd(bcd, charId, ownerId, sizeof(ownerId))) return;
+
+    // 1) 收集 bcd.uniEquips (+0x130) 中所有 TALENT(3) 与 TALENT_DATA_ONLY(4) 部件
+    void *ueList = *(void **)((const char *)bcd + 0x130);
+    if (!AcObjReadable(ueList)) return;
+    FieldInfo *uFi = api.il2cpp_class_get_field_from_name(*(Il2CppClass **)ueList, "_items");
+    FieldInfo *uFs = api.il2cpp_class_get_field_from_name(*(Il2CppClass **)ueList, "_size");
+    if (!uFi || !uFs) return;
+    void *uArr = *(void **)((const char *)ueList + api.il2cpp_field_get_offset(uFi));
+    const int uN = *(const int *)((const char *)ueList + api.il2cpp_field_get_offset(uFs));
+    if (!AcObjReadable(uArr) || uN <= 0 || uN > 16) return;
+
+    struct CrossEqPart { int target; char origKey[48]; char resKey[96]; };
+    CrossEqPart parts[8];
+    int partN = 0;
+    void **uItems = (void **)((const char *)uArr + 0x20);
+    for (int ui = 0; ui < uN && partN < 8; ++ui)
+    {
+        void *ue = uItems[ui];
+        if (!AcObjReadable(ue)) continue;
+        void *ed = *(void **)((const char *)ue + 0x10); // BattleUniEquipData
+        if (!AcObjReadable(ed)) continue;
+        const int target = *(const int *)((const char *)ed + 0x18);
+        const unsigned char isTok = *(const unsigned char *)((const char *)ed + 0x1C);
+        if ((target != 3 && target != 4) || isTok != 0) continue;
+        char rk[96] = { 0 };
+        CsToUtf8(*(Il2CppString **)((const char *)ed + 0x10), rk, sizeof(rk));
+        void *bundle = *(void **)((const char *)ed + 0x30); // EquipTalentDataBundle
+        if (!AcObjReadable(bundle)) continue;
+        void *cands = *(void **)((const char *)bundle + 0x18); // EquipTalentData[] candidates
+        if (!AcObjReadable(cands)) continue;
+        const int32_t cn = *(const int32_t *)((const char *)cands + 0x18);
+        void **cItems = (void **)((const char *)cands + 0x20);
+        for (int32_t ci = 0; ci < cn && ci < 16 && partN < 8; ++ci)
+        {
+            if (!AcObjReadable(cItems[ci])) continue;
+            char pk[48] = { 0 };
+            CsToUtf8(*(Il2CppString **)((const char *)cItems[ci] + 0x20), pk, sizeof(pk));
+            if (!pk[0]) continue;
+            bool dup = false;
+            for (int k = 0; k < partN; ++k)
+                if (strcmp(parts[k].origKey, pk) == 0 && parts[k].target == target) { dup = true; break; }
+            if (!dup)
+            {
+                parts[partN].target = target;
+                snprintf(parts[partN].origKey, sizeof(parts[partN].origKey), "%s", pk);
+                snprintf(parts[partN].resKey, sizeof(parts[partN].resKey), "%s", rk);
+                ++partN;
+            }
+        }
+    }
+    if (partN <= 0) return;
+
+    void *selfTf = ir::Invoke(g_mCompGetTf, self, nullptr);
+    if (!AcObjReadable(selfTf)) return;
+    bool isDirTf = false;
+    void *mountTf = GetUnitMountTransform(self, selfTf, &isDirTf);
+
+    // 预备原模组干员预制体（仅当存在 target==4 时加载）
+    Il2CppObject *ownerPrefab = nullptr;
+    Il2CppObject *ownerPrefabBts = nullptr;
+    unsigned char incInact = 1;
+    auto loadBtsFromPrefab = [&](Il2CppObject *pf) -> Il2CppObject * {
+        if (!AcObjReadable(pf)) return nullptr;
+        Il2CppObject *bts = nullptr;
+        if (g_mGoGetInChildren2) { void *ka[2] = { g_tBasicTalent, &incInact }; bts = ir::Invoke(g_mGoGetInChildren2, pf, ka); }
+        if (!AcObjReadable(bts) && g_mCompGetInChildren2) { void *ka[2] = { g_tBasicTalent, &incInact }; bts = ir::Invoke(g_mCompGetInChildren2, pf, ka); }
+        if (!AcObjReadable(bts))
+        {
+            Il2CppObject *pgo = ir::Invoke(g_mCompGetGo, pf, nullptr);
+            if (AcObjReadable(pgo) && g_mGoGetInChildren2) { void *ka[2] = { g_tBasicTalent, &incInact }; bts = ir::Invoke(g_mGoGetInChildren2, pgo, ka); }
+        }
+        return bts;
+    };
+
+    auto mountPrefabGo = [&](void *srcGo, const char *origKey, const char *mountedKey, bool matchKey) -> int {
+        if (!AcObjReadable(srcGo)) return 0;
+        Il2CppObject *clonedGo = nullptr;
+        bool usedRootInst = false;
+        if (g_mObjInst1) { void *oia1[1] = { srcGo }; clonedGo = ir::Invoke(g_mObjInst1, nullptr, oia1); usedRootInst = AcObjReadable(clonedGo); }
+        if (!AcObjReadable(clonedGo) && g_mObjInst2) { void *oia[2] = { srcGo, mountTf }; clonedGo = ir::Invoke(g_mObjInst2, nullptr, oia); }
+        if (!AcObjReadable(clonedGo)) return 0;
+        unsigned char act = 1;
+        void *saa[1] = { &act };
+        ir::Invoke(g_mGoSetActive, clonedGo, saa);
+
+        Il2CppObject *clonedBts = nullptr;
+        if (g_mGoGetInChildren2) { void *ka[2] = { g_tBasicTalent, &incInact }; clonedBts = ir::Invoke(g_mGoGetInChildren2, clonedGo, ka); }
+        int32_t cbn = AcObjReadable(clonedBts) ? *(const int32_t *)((const char *)clonedBts + 0x18) : 0;
+        void *singleBt = nullptr;
+        if (cbn <= 0) { void *gca[1] = { g_tBasicTalent }; singleBt = ir::Invoke(g_mGoGetComp, clonedGo, gca); if (AcObjReadable(singleBt)) cbn = 1; }
+        void *nullPtr = nullptr;
+        int addedCnt = 0;
+        for (int32_t bi = 0; bi < cbn && bi < 16; ++bi)
+        {
+            void *clonedBt = singleBt ? singleBt : ((void **)((const char *)clonedBts + 0x20))[bi];
+            if (!AcObjReadable(clonedBt)) continue;
+            if (matchKey && cbn > 1)
+            {
+                Il2CppObject *ks = ir::Invoke(g_mBtGetKey, clonedBt, nullptr);
+                char kb[64] = { 0 };
+                CsToUtf8((Il2CppString *)ks, kb, sizeof(kb));
+                if (strcmp(kb, origKey) != 0) continue;
+            }
+            void *ab = *(void **)((const char *)clonedBt + g_offBtAbility);
+            if (!AcObjReadable(ab) && g_mBtAwake) { ir::Invoke(g_mBtAwake, clonedBt, nullptr); ab = *(void **)((const char *)clonedBt + g_offBtAbility); }
+            if (g_offBtParentMode) memcpy((char *)clonedBt + g_offBtParentMode, &nullPtr, sizeof(void *));
+            Il2CppString *mkStr = NewStr(mountedKey);
+            if (!mkStr) continue;
+            memcpy((char *)clonedBt + g_offBtOverwriteKey, &mkStr, sizeof(void *));
+            if (g_offBtSkillIdxList) memcpy((char *)clonedBt + g_offBtSkillIdxList, &nullPtr, sizeof(void *));
+            if (UnitAppendBasicTalent(self, clonedBt)) ++addedCnt;
+        }
+        if (usedRootInst && g_mGoGetTf && g_mTfSetParent2)
+        {
+            Il2CppObject *clonedTf = ir::Invoke(g_mGoGetTf, clonedGo, nullptr);
+            if (AcObjReadable(clonedTf)) { unsigned char ws = 0; void *spa[2] = { mountTf, &ws }; ir::Invoke(g_mTfSetParent2, clonedTf, spa); }
+        }
+        return addedCnt;
+    };
+
+    int mountedParts = 0;
+    for (int pi = 0; pi < partN; ++pi)
+    {
+        char mountedKey[96];
+        snprintf(mountedKey, sizeof(mountedKey), "arkeq_%s_%s", ownerId, parts[pi].origKey);
+        if (UnitTalentsCountKey(self, mountedKey) > 0) { ++mountedParts; continue; }
+
+        if (parts[pi].target == 3 && parts[pi].resKey[0] && g_mGetEquipPath)
+        {
+            Il2CppString *rks = NewStr(parts[pi].resKey);
+            void *epa[1] = { rks };
+            Il2CppString *epath = rks ? (Il2CppString *)ir::Invoke(g_mGetEquipPath, nullptr, epa) : nullptr;
+            void *rla[1] = { epath };
+            Il2CppObject *eqPf = epath ? ir::Invoke(g_mResLoad, nullptr, rla) : nullptr;
+            if (AcObjReadable(eqPf))
+            {
+                int ac = mountPrefabGo(eqPf, parts[pi].origKey, mountedKey, false);
+                if (ac > 0) ++mountedParts;
+                Log("[equip] 挂载跨干员模组预制体(TALENT)：%s <- %s (%s -> %s, dirTf=%d, cnt=%d)",
+                    charId, ownerId, parts[pi].resKey, mountedKey, isDirTf ? 1 : 0, ac);
+            }
+        }
+        else if (parts[pi].target == 4)
+        {
+            if (!ownerPrefab)
+            {
+                Il2CppString *oIdStr = NewStr(ownerId);
+                void *gpa[1] = { oIdStr };
+                Il2CppString *srcPath = oIdStr ? (Il2CppString *)ir::Invoke(g_mGetCharPath, nullptr, gpa) : nullptr;
+                void *rla[1] = { srcPath };
+                ownerPrefab = srcPath ? ir::Invoke(g_mResLoad, nullptr, rla) : nullptr;
+                ownerPrefabBts = loadBtsFromPrefab(ownerPrefab);
+            }
+            if (!AcObjReadable(ownerPrefabBts)) continue;
+            void *srcGos[8];
+            memset(srcGos, 0, sizeof(srcGos));
+            const int srcMatchCnt = CollectSrcTalentObjects(ownerPrefabBts, ownerPrefab, parts[pi].origKey, srcGos, 8);
+            int curCnt = 0;
+            for (int gi = 0; gi < 8 && srcGos[gi] && curCnt < srcMatchCnt; ++gi)
+                curCnt += mountPrefabGo(srcGos[gi], parts[pi].origKey, mountedKey, true);
+            if (curCnt > 0) ++mountedParts;
+            Log("[equip] 挂载跨干员模组天赋(TALENT_DATA_ONLY)：%s <- %s (%s -> %s, dirTf=%d, cnt=%d)",
+                charId, ownerId, parts[pi].origKey, mountedKey, isDirTf ? 1 : 0, curCnt);
+        }
+    }
+
+    // 2) 重排 *ioTalentsData：保证接收者原生天赋排在前面，跨干员模组天赋（arkeq_*）排在后面
+    void *tList = *ioTalentsData;
+    Il2CppClass *tlCls = *(Il2CppClass **)tList;
+    FieldInfo *tFi = api.il2cpp_class_get_field_from_name(tlCls, "_items");
+    FieldInfo *tFs = api.il2cpp_class_get_field_from_name(tlCls, "_size");
+    if (tFi && tFs)
+    {
+        void *tArr = *(void **)((const char *)tList + api.il2cpp_field_get_offset(tFi));
+        const int tN = *(const int *)((const char *)tList + api.il2cpp_field_get_offset(tFs));
+        if (AcObjReadable(tArr) && tN > 1 && tN <= 64)
+        {
+            void **tItems = (void **)((const char *)tArr + 0x20);
+            void *reordered[64];
+            int rn = 0;
+            bool needReorder = false;
+            bool seenEq = false;
+            for (int i = 0; i < tN; ++i)
+            {
+                char pk[64] = { 0 };
+                if (AcObjReadable(tItems[i]))
+                    CsToUtf8(*(Il2CppString **)((const char *)tItems[i] + 0x20), pk, sizeof(pk));
+                if (strncmp(pk, "arkeq_", 6) == 0) seenEq = true;
+                else
+                {
+                    if (seenEq) needReorder = true;
+                    reordered[rn++] = tItems[i];
+                }
+            }
+            if (needReorder)
+            {
+                for (int i = 0; i < tN && rn < 64; ++i)
+                {
+                    char pk[64] = { 0 };
+                    if (AcObjReadable(tItems[i]))
+                        CsToUtf8(*(Il2CppString **)((const char *)tItems[i] + 0x20), pk, sizeof(pk));
+                    if (strncmp(pk, "arkeq_", 6) == 0) reordered[rn++] = tItems[i];
+                }
+                for (int i = 0; i < rn; ++i) tItems[i] = reordered[i];
+            }
+        }
     }
 }
 
@@ -8246,14 +9023,19 @@ static void DetourPreprocessTalents(void *self, void *talentsData, void *traitDa
     typedef void (*Fn)(void *, void *, void *, void *, void *);
     Fn orig = (Fn)g_origPreprocess;
     if (!orig) return;
-    if (g_copyTalent && g_talentRuleN > 0 && AcObjReadable(self))
+    if (AcObjReadable(self))
     {
         void *data = SafeCharData(self);
         if (AcObjReadable(data))
         {
             char cid[48] = { 0 };
             CsToUtf8(*(Il2CppString **)((const char *)data + 0x10), cid, sizeof(cid));
-            if (cid[0]) MountCopiedTalentsForUnit(self, cid, &talentsData);
+            if (cid[0])
+            {
+                MountCrossOpEquipTalentsForUnit(self, data, cid, &talentsData);
+                if (g_copyTalent && g_talentRuleN > 0)
+                    MountCopiedTalentsForUnit(self, cid, &talentsData);
+            }
         }
     }
     orig(self, talentsData, traitData, talentMapRef, blackboard);
@@ -8265,9 +9047,54 @@ static unsigned char DetourUiUpdateTalent(void *self, void *data, void *queries,
 {
     typedef unsigned char (*Fn)(void *, void *, void *, unsigned char, int, int, int, void *);
     Fn orig = (Fn)g_origUiUpdateTalent;
-    unsigned char shown = orig ? orig(self, data, queries, isToken, level, phase, potential, mi) : 0;
 
-    if (!g_copyTalent || g_talentRuleN <= 0 || isToken || !AcObjReadable(self) || !AcObjReadable(data))
+    // 检测 queries (List<UniqueEquipPair>) 里是否包含跨干员模组
+    struct CrossUiEq { char equipId[64]; int lv; };
+    CrossUiEq crossEqs[4];
+    int crossEqN = 0;
+    Il2CppApi &api = ir::Api();
+    if (!isToken && AcObjReadable(data) && AcObjReadable(queries) &&
+        api.il2cpp_class_get_field_from_name && api.il2cpp_field_get_offset)
+    {
+        Il2CppClass *qlc = *(Il2CppClass **)queries;
+        FieldInfo *qFi = api.il2cpp_class_get_field_from_name(qlc, "_items");
+        FieldInfo *qFs = api.il2cpp_class_get_field_from_name(qlc, "_size");
+        if (qFi && qFs)
+        {
+            void *qArr = *(void **)((const char *)queries + api.il2cpp_field_get_offset(qFi));
+            const int qN = *(const int *)((const char *)queries + api.il2cpp_field_get_offset(qFs));
+            if (AcObjReadable(qArr) && qN > 0 && qN <= 8)
+            {
+                int qStride = api.il2cpp_array_element_size ? (int)api.il2cpp_array_element_size(*(Il2CppClass **)qArr) : 16;
+                if (qStride < 8 || qStride > 32) qStride = 16;
+                for (int qi = 0; qi < qN && crossEqN < 4; ++qi)
+                {
+                    const char *el = (const char *)qArr + 0x20 + (size_t)qi * (size_t)qStride;
+                    Il2CppString *ek = *(Il2CppString **)el;
+                    int elv = *(const int *)(el + 8);
+                    if (!AcObjReadable(ek) || elv <= 0) continue;
+                    char eid[64] = { 0 }, own[48] = { 0 };
+                    CsToUtf8(ek, eid, sizeof(eid));
+                    if (!eid[0] || !ArkGraftLookupEquipOwner(eid, own, sizeof(own))) continue;
+                    void *ocd = nullptr;
+                    if (LookupCharData(own, &ocd) && ocd != data)
+                    {
+                        snprintf(crossEqs[crossEqN].equipId, sizeof(crossEqs[crossEqN].equipId), "%s", eid);
+                        crossEqs[crossEqN].lv = elv;
+                        ++crossEqN;
+                    }
+                }
+            }
+        }
+    }
+
+    // 跨干员模组：给原版传入 queries=nullptr，保证原版完整显示接收者的全部原有天赋，再把模组效果追加在后面！
+    void *passQueries = (crossEqN > 0) ? nullptr : queries;
+    unsigned char shown = orig ? orig(self, data, passQueries, isToken, level, phase, potential, mi) : 0;
+
+    if (isToken || !AcObjReadable(self) || !AcObjReadable(data))
+        return shown;
+    if (crossEqN <= 0 && (!g_copyTalent || g_talentRuleN <= 0))
         return shown;
     if (!g_mTalentPairUpdate || !g_mCompGetGo || !g_mGoSetActive)
         return shown;
@@ -8275,7 +9102,6 @@ static unsigned char DetourUiUpdateTalent(void *self, void *data, void *queries,
     void *list = *(void **)((const char *)self + g_offUiTalentList);
     if (!AcObjReadable(list)) return shown;
 
-    Il2CppApi &api = ir::Api();
     Il2CppClass *kList = *(Il2CppClass **)list;
     FieldInfo *fi = api.il2cpp_class_get_field_from_name ? api.il2cpp_class_get_field_from_name(kList, "_items") : nullptr;
     FieldInfo *fs = api.il2cpp_class_get_field_from_name ? api.il2cpp_class_get_field_from_name(kList, "_size") : nullptr;
@@ -8284,12 +9110,152 @@ static unsigned char DetourUiUpdateTalent(void *self, void *data, void *queries,
     const size_t offItems = api.il2cpp_field_get_offset(fi);
     const size_t offSize  = api.il2cpp_field_get_offset(fs);
 
-    char seenKeys[6][96];
-    int  added = 0;
-    int  scanIdx = 0;
+    int added = 0;
+    int scanIdx = 0;
+    auto appendUiTalentPair = [&](const char *titleUtf8, void *talentDataObj, const char *fallbackDesc) -> bool {
+        if (!titleUtf8 || !titleUtf8[0]) return false;
+        void *pair = nullptr;
+        void *arr = *(void **)((const char *)list + offItems);
+        const int32_t sz = *(const int32_t *)((const char *)list + offSize);
+        if (AcObjReadable(arr) && g_mGoGetActiveSelf)
+        {
+            void **items = (void **)((const char *)arr + 0x20);
+            for (; scanIdx < sz; ++scanIdx)
+            {
+                void *cand = items[scanIdx];
+                if (!AcObjReadable(cand)) continue;
+                Il2CppObject *go = ir::Invoke(g_mCompGetGo, cand, nullptr);
+                if (!AcObjReadable(go)) continue;
+                Il2CppObject *actR = ir::Invoke(g_mGoGetActiveSelf, go, nullptr);
+                if (actR && !UnboxBool(actR)) { pair = cand; ++scanIdx; break; }
+            }
+        }
+        if (!pair && g_mObjInst2 && g_mCompGetTf && g_mGoGetComp && g_tTalentPair && mListAdd)
+        {
+            void *prefabPair = *(void **)((const char *)self + g_offUiTalentPrefab);
+            void *layoutGrp  = *(void **)((const char *)self + g_offUiTalentLayout);
+            if (AcObjReadable(prefabPair) && AcObjReadable(layoutGrp))
+            {
+                Il2CppObject *prefabGo = ir::Invoke(g_mCompGetGo, prefabPair, nullptr);
+                Il2CppObject *layoutTf = ir::Invoke(g_mCompGetTf, layoutGrp, nullptr);
+                if (AcObjReadable(prefabGo) && AcObjReadable(layoutTf))
+                {
+                    void *ia[2] = { prefabGo, layoutTf };
+                    Il2CppObject *clonedGo = ir::Invoke(g_mObjInst2, nullptr, ia);
+                    if (AcObjReadable(clonedGo))
+                    {
+                        void *ga[1] = { g_tTalentPair };
+                        Il2CppObject *comp = ir::Invoke(g_mGoGetComp, clonedGo, ga);
+                        if (AcObjReadable(comp))
+                        {
+                            pair = comp;
+                            void *la[1] = { pair };
+                            ir::Invoke(mListAdd, list, la);
+                            scanIdx = *(const int32_t *)((const char *)list + offSize);
+                        }
+                    }
+                }
+            }
+        }
+        if (!AcObjReadable(pair)) return false;
+        Il2CppObject *pairGo = ir::Invoke(g_mCompGetGo, pair, nullptr);
+        if (AcObjReadable(pairGo)) { unsigned char act = 1; void *sa[1] = { &act }; ir::Invoke(g_mGoSetActive, pairGo, sa); }
+        Il2CppString *titleStr = NewStr(titleUtf8);
+        Il2CppString *descStr = nullptr;
+        if (AcObjReadable(talentDataObj))
+        {
+            Il2CppString *rawDesc = nullptr;
+            if (g_mTalentGetDesc) rawDesc = (Il2CppString *)ir::Invoke(g_mTalentGetDesc, talentDataObj, nullptr);
+            if (!AcObjReadable(rawDesc)) rawDesc = *(Il2CppString **)((const char *)talentDataObj + 0x30);
+            if (AcObjReadable(rawDesc) && g_mFormatRichText)
+            {
+                void *fa[1] = { rawDesc };
+                Il2CppObject *fmt = ir::Invoke(g_mFormatRichText, nullptr, fa);
+                if (AcObjReadable(fmt)) descStr = (Il2CppString *)fmt;
+            }
+            if (!AcObjReadable(descStr) && AcObjReadable(rawDesc)) descStr = rawDesc;
+        }
+        if (!AcObjReadable(descStr)) descStr = NewStr((fallbackDesc && fallbackDesc[0]) ? fallbackDesc : "");
+        if (!titleStr) return false;
+        void *ua[2] = { titleStr, descStr };
+        ir::Invoke(g_mTalentPairUpdate, pair, ua);
+        ++added;
+        return true;
+    };
+
+    // 1) 将跨干员模组效果追加在原有天赋之后（含模组天赋与特性强化）
+    for (int ci = 0; ci < crossEqN && added < 8; ++ci)
+    {
+        void *pack = ArkGraftLookupEquipPack(crossEqs[ci].equipId);
+        if (!AcObjReadable(pack)) continue;
+        void *phList = *(void **)((const char *)pack + 0x10); // List<BattleEquipPerLevelPack>
+        if (!AcObjReadable(phList)) continue;
+        FieldInfo *pFi = api.il2cpp_class_get_field_from_name(*(Il2CppClass **)phList, "_items");
+        FieldInfo *pFs = api.il2cpp_class_get_field_from_name(*(Il2CppClass **)phList, "_size");
+        if (!pFi || !pFs) continue;
+        void *pArr = *(void **)((const char *)phList + api.il2cpp_field_get_offset(pFi));
+        const int pN = *(const int *)((const char *)phList + api.il2cpp_field_get_offset(pFs));
+        if (!AcObjReadable(pArr) || pN <= 0 || pN > 10) continue;
+        void *lvPack = nullptr;
+        void **pItems = (void **)((const char *)pArr + 0x20);
+        for (int pi = 0; pi < pN; ++pi)
+        {
+            if (!AcObjReadable(pItems[pi])) continue;
+            if (*(const int *)((const char *)pItems[pi] + 0x10) == crossEqs[ci].lv) { lvPack = pItems[pi]; break; }
+        }
+        if (!lvPack && pN > 0) lvPack = pItems[pN - 1];
+        if (!AcObjReadable(lvPack)) continue;
+
+        void *partsList = *(void **)((const char *)lvPack + 0x18); // List<BattleUniEquipData>
+        if (!AcObjReadable(partsList)) continue;
+        FieldInfo *ptFi = api.il2cpp_class_get_field_from_name(*(Il2CppClass **)partsList, "_items");
+        FieldInfo *ptFs = api.il2cpp_class_get_field_from_name(*(Il2CppClass **)partsList, "_size");
+        if (!ptFi || !ptFs) continue;
+        void *ptArr = *(void **)((const char *)partsList + api.il2cpp_field_get_offset(ptFi));
+        const int ptN = *(const int *)((const char *)partsList + api.il2cpp_field_get_offset(ptFs));
+        if (!AcObjReadable(ptArr) || ptN <= 0 || ptN > 16) continue;
+        void **ptItems = (void **)((const char *)ptArr + 0x20);
+        for (int k = 0; k < ptN && added < 8; ++k)
+        {
+            void *ed = ptItems[k];
+            if (!AcObjReadable(ed)) continue;
+            const int tgt = *(const int *)((const char *)ed + 0x18);
+            const unsigned char isTok = *(const unsigned char *)((const char *)ed + 0x1C);
+            if ((tgt != 3 && tgt != 4) || isTok != 0) continue;
+            void *bundle = *(void **)((const char *)ed + 0x30);
+            if (!AcObjReadable(bundle)) continue;
+            void *cands = *(void **)((const char *)bundle + 0x18);
+            if (!AcObjReadable(cands)) continue;
+            const int32_t cn = *(const int32_t *)((const char *)cands + 0x18);
+            void **cItems = (void **)((const char *)cands + 0x20);
+            void *best = nullptr;
+            for (int32_t j = 0; j < cn && j < 16; ++j)
+            {
+                void *cand = cItems[j];
+                if (!AcObjReadable(cand)) continue;
+                const int reqPh  = *(const int *)((const char *)cand + 0x10);
+                const int reqLv  = *(const int *)((const char *)cand + 0x14);
+                const int reqPot = *(const int *)((const char *)cand + 0x18);
+                if (reqPh <= phase && reqLv <= level && reqPot <= potential) best = cand;
+            }
+            if (!best && cn > 0 && AcObjReadable(cItems[cn - 1])) best = cItems[cn - 1];
+            if (!AcObjReadable(best)) continue;
+            char enm[96] = { 0 };
+            CsToUtf8(*(Il2CppString **)((const char *)best + 0x28), enm, sizeof(enm));
+            char title[128];
+            snprintf(title, sizeof(title), "[模组] %s", enm[0] ? enm : crossEqs[ci].equipId);
+            appendUiTalentPair(title, best, "");
+        }
+    }
+
+    if (!g_copyTalent || g_talentRuleN <= 0)
+        return (shown || added > 0) ? 1 : 0;
+
+    char seenKeys[8][96];
+    int  seenN = 0;
     const LONG rn = g_talentRuleN;
 
-    for (LONG ri = 0; ri < rn && ri < TALENT_RULE_MAX && added < 6; ++ri)
+    for (LONG ri = 0; ri < rn && ri < TALENT_RULE_MAX && added < 8; ++ri)
     {
         const TalentRule &rule = g_talentRules[ri];
         if (!rule.enabled || !rule.targetId[0] || !rule.srcId[0]) continue;
@@ -8298,7 +9264,7 @@ static unsigned char DetourUiUpdateTalent(void *self, void *data, void *queries,
 
         CharTalentInfo infos[8];
         const int tn = CollectCharTalents(rule.srcId, infos, 8, nullptr, nullptr, 0, nullptr, 0);
-        for (int ti = 0; ti < tn && added < 6; ++ti)
+        for (int ti = 0; ti < tn && added < 8; ++ti)
         {
             if (rule.talentIdx >= 0 && infos[ti].idx != rule.talentIdx) continue;
             if (!infos[ti].name[0]) continue;
@@ -8306,98 +9272,14 @@ static unsigned char DetourUiUpdateTalent(void *self, void *data, void *queries,
             char ukey[96];
             snprintf(ukey, sizeof(ukey), "%s|%s|%d", rule.srcId, infos[ti].prefabKey, infos[ti].idx);
             bool dup = false;
-            for (int si = 0; si < added; ++si)
+            for (int si = 0; si < seenN; ++si)
                 if (strcmp(seenKeys[si], ukey) == 0) { dup = true; break; }
             if (dup) continue;
 
-            // 查找现有 m_talentTextPair 中未激活的槽位，否则从 _talentTextPair 预制体克隆并加入 m_talentTextPair
-            void *pair = nullptr;
-            void *arr = *(void **)((const char *)list + offItems);
-            const int32_t sz = *(const int32_t *)((const char *)list + offSize);
-            if (AcObjReadable(arr) && g_mGoGetActiveSelf)
-            {
-                void **items = (void **)((const char *)arr + 0x20);
-                for (; scanIdx < sz; ++scanIdx)
-                {
-                    void *cand = items[scanIdx];
-                    if (!AcObjReadable(cand)) continue;
-                    Il2CppObject *go = ir::Invoke(g_mCompGetGo, cand, nullptr);
-                    if (!AcObjReadable(go)) continue;
-                    Il2CppObject *actR = ir::Invoke(g_mGoGetActiveSelf, go, nullptr);
-                    if (actR && !UnboxBool(actR))
-                    {
-                        pair = cand;
-                        ++scanIdx;
-                        break;
-                    }
-                }
-            }
-            if (!pair && g_mObjInst2 && g_mCompGetTf && g_mGoGetComp && g_tTalentPair && mListAdd)
-            {
-                void *prefabPair = *(void **)((const char *)self + g_offUiTalentPrefab);
-                void *layoutGrp  = *(void **)((const char *)self + g_offUiTalentLayout);
-                if (AcObjReadable(prefabPair) && AcObjReadable(layoutGrp))
-                {
-                    Il2CppObject *prefabGo = ir::Invoke(g_mCompGetGo, prefabPair, nullptr);
-                    Il2CppObject *layoutTf = ir::Invoke(g_mCompGetTf, layoutGrp, nullptr);
-                    if (AcObjReadable(prefabGo) && AcObjReadable(layoutTf))
-                    {
-                        void *ia[2] = { prefabGo, layoutTf };
-                        Il2CppObject *clonedGo = ir::Invoke(g_mObjInst2, nullptr, ia);
-                        if (AcObjReadable(clonedGo))
-                        {
-                            void *ga[1] = { g_tTalentPair };
-                            Il2CppObject *comp = ir::Invoke(g_mGoGetComp, clonedGo, ga);
-                            if (AcObjReadable(comp))
-                            {
-                                pair = comp;
-                                void *la[1] = { pair };
-                                ir::Invoke(mListAdd, list, la);
-                                scanIdx = *(const int32_t *)((const char *)list + offSize);
-                            }
-                        }
-                    }
-                }
-            }
-            if (!AcObjReadable(pair)) continue;
-
-            Il2CppObject *pairGo = ir::Invoke(g_mCompGetGo, pair, nullptr);
-            if (AcObjReadable(pairGo))
-            {
-                unsigned char act = 1;
-                void *sa[1] = { &act };
-                ir::Invoke(g_mGoSetActive, pairGo, sa);
-            }
-
             char title[96];
             snprintf(title, sizeof(title), "[复制] %s", infos[ti].name);
-            Il2CppString *titleStr = NewStr(title);
-            Il2CppString *descStr = nullptr;
-            if (AcObjReadable(infos[ti].talentData))
-            {
-                Il2CppString *rawDesc = nullptr;
-                if (g_mTalentGetDesc)
-                    rawDesc = (Il2CppString *)ir::Invoke(g_mTalentGetDesc, infos[ti].talentData, nullptr);
-                if (!AcObjReadable(rawDesc))
-                    rawDesc = *(Il2CppString **)((const char *)infos[ti].talentData + 0x30);
-                if (AcObjReadable(rawDesc) && g_mFormatRichText)
-                {
-                    void *fa[1] = { rawDesc };
-                    Il2CppObject *fmt = ir::Invoke(g_mFormatRichText, nullptr, fa);
-                    if (AcObjReadable(fmt)) descStr = (Il2CppString *)fmt;
-                }
-                if (!AcObjReadable(descStr) && AcObjReadable(rawDesc)) descStr = rawDesc;
-            }
-            if (!AcObjReadable(descStr))
-                descStr = NewStr(infos[ti].desc[0] ? infos[ti].desc : "");
-
-            if (titleStr)
-            {
-                void *ua[2] = { titleStr, descStr };
-                ir::Invoke(g_mTalentPairUpdate, pair, ua);
-                snprintf(seenKeys[added], sizeof(seenKeys[added]), "%s", ukey);
-                ++added;
-            }
+            if (appendUiTalentPair(title, infos[ti].talentData, infos[ti].desc) && seenN < 8)
+                snprintf(seenKeys[seenN++], sizeof(seenKeys[0]), "%s", ukey);
         }
     }
 
@@ -9649,7 +10531,7 @@ void ArkDeployReady()
     // 反射能活着跨版本，RVA 不能。ScenePlayerData 是 AutoChessPlayerDataModel
     // 的嵌套类，FindClose 按全名找不到，所以先用 ArkReflectFindClass 按短名
     // 全镜像搜一遍，再走方法名解析。
-    if (!g_origAddBond || !g_origBondAll || !g_origBondActive)
+    if (!g_origAddBond || !g_origBondAll || !g_origBondPersist || !g_origBondTmp || !g_origBondActive)
     {
         Il2CppClass *kspd = nullptr;
         const ArkClassEntry *ce = ArkReflectFindClass("ScenePlayerData");
@@ -9657,30 +10539,88 @@ void ArkDeployReady()
         if (kspd)
         {
             MethodInfo *mAll = ir::ClassMethod(kspd, "GetBondStackCount", 1);
+            MethodInfo *mPer = ir::ClassMethod(kspd, "GetBondStackPersistCount", 1);
+            MethodInfo *mTmp = ir::ClassMethod(kspd, "GetBondStackTmpCount", 1);
             MethodInfo *mAct = ir::ClassMethod(kspd, "BondIsActive", 1);
             MethodInfo *mAdd = ir::ClassMethod(kspd, "AddBondCount", 4);
-            if (mAll && !g_origBondAll)    g_origBondAll    = il2cpp::hook::Detour(*(void **)mAll, (void *)DetourBondAll);
-            if (mAct && !g_origBondActive) g_origBondActive = il2cpp::hook::Detour(*(void **)mAct, (void *)DetourBondActive);
-            if (mAdd && !g_origAddBond)    g_origAddBond    = il2cpp::hook::Detour(*(void **)mAdd, (void *)DetourAddBond);
-            Log("[ac] 盟约钩子(反射) class=%p count=%p active=%p add=%p",
-                (void *)kspd, g_origBondAll, g_origBondActive, g_origAddBond);
+            if (mAll && !g_origBondAll)     g_origBondAll     = il2cpp::hook::Detour(*(void **)mAll, (void *)DetourBondAll);
+            if (mPer && !g_origBondPersist) g_origBondPersist = il2cpp::hook::Detour(*(void **)mPer, (void *)DetourBondPersist);
+            if (mTmp && !g_origBondTmp)     g_origBondTmp     = il2cpp::hook::Detour(*(void **)mTmp, (void *)DetourBondTmp);
+            if (mAct && !g_origBondActive)  g_origBondActive  = il2cpp::hook::Detour(*(void **)mAct, (void *)DetourBondActive);
+            if (mAdd && !g_origAddBond)     g_origAddBond     = il2cpp::hook::Detour(*(void **)mAdd, (void *)DetourAddBond);
+            Log("[ac] 盟约钩子(反射) class=%p count=%p persist=%p tmp=%p active=%p add=%p",
+                (void *)kspd, g_origBondAll, g_origBondPersist, g_origBondTmp, g_origBondActive, g_origAddBond);
         }
-        // 反射没拿到的，用 RVA 兜底（当前版本已知值）
-        // 反射没拿到的，用 RVA 兜底。下面这组是 2026-12-02 大版本更新的新值，
-        // 来源：unitysdk/Arkknights 头文件里的
-        //   AUTOCHESSPLAYERDATAMODEL_SCENEPLAYERDATA_*_OFFSET
-        // 旧版分别是 0xC31E50 / 0xC31CD0 / 0xC31B30。
-        if (!g_origAddBond || !g_origBondAll || !g_origBondActive)
+        if (!g_origAddBond || !g_origBondAll || !g_origBondPersist || !g_origBondTmp || !g_origBondActive)
         {
             HMODULE gaH = GetModuleHandleA("GameAssembly.dll");
             if (gaH)
             {
-                if (!g_origBondAll)    g_origBondAll    = il2cpp::hook::Detour((void *)((char *)gaH + 0xC5C940), (void *)DetourBondAll);
-                if (!g_origBondActive) g_origBondActive = il2cpp::hook::Detour((void *)((char *)gaH + 0xC5C7C0), (void *)DetourBondActive);
-                if (!g_origAddBond)    g_origAddBond    = il2cpp::hook::Detour((void *)((char *)gaH + 0xC5C620), (void *)DetourAddBond);
+                if (!g_origBondAll)     g_origBondAll     = il2cpp::hook::Detour((void *)((char *)gaH + 0xC5C940), (void *)DetourBondAll);
+                if (!g_origBondPersist) g_origBondPersist = il2cpp::hook::Detour((void *)((char *)gaH + 0xC5CA00), (void *)DetourBondPersist);
+                if (!g_origBondTmp)     g_origBondTmp     = il2cpp::hook::Detour((void *)((char *)gaH + 0xC5CAC0), (void *)DetourBondTmp);
+                if (!g_origBondActive)  g_origBondActive  = il2cpp::hook::Detour((void *)((char *)gaH + 0xC5C7C0), (void *)DetourBondActive);
+                if (!g_origAddBond)     g_origAddBond     = il2cpp::hook::Detour((void *)((char *)gaH + 0xC5C620), (void *)DetourAddBond);
             }
-            Log("[ac] 盟约钩子(RVA 兜底) count=%p active=%p add=%p", g_origBondAll, g_origBondActive, g_origAddBond);
+            Log("[ac] 盟约钩子(RVA 兜底) count=%p persist=%p tmp=%p active=%p add=%p",
+                g_origBondAll, g_origBondPersist, g_origBondTmp, g_origBondActive, g_origAddBond);
         }
+    }
+    // 卫戍状态句柄与 DataConverter 刷新偏移持久钩子（纯本地，不发送伪造网络包）
+    if (!g_kAcGameMgr)
+    {
+        g_kAcGameMgr = FindClassEx("Torappu.Battle.AutoChess.AutoChessGameManager",
+                                   "Torappu.Battle.AutoChess", "AutoChessGameManager");
+        if (g_kAcGameMgr)
+        {
+            g_mAcGameMgrInst = FindMethodEx(g_kAcGameMgr, "get_instanceOrNull", 0);
+            Il2CppClass *own = nullptr;
+            if (FieldInfo *f = ArkReflectFindField(g_kAcGameMgr, "gameStatus", &own))
+                g_offAcGmStatus = ir::Api().il2cpp_field_get_offset(f);
+        }
+        g_kAcGameStatus = FindClassEx("Torappu.Battle.AutoChess.AutoChessGameStatus",
+                                      "Torappu.Battle.AutoChess", "AutoChessGameStatus");
+        if (g_kAcGameStatus)
+        {
+            g_mAcStatusInst   = FindMethodEx(g_kAcGameStatus, "get_instanceOrNull", 0);
+            g_mAcInSelfBattle = FindMethodEx(g_kAcGameStatus, "get_inSelfBattleState", 0);
+            g_mAcInBossBattle = FindMethodEx(g_kAcGameStatus, "get_inBossBattleState", 0);
+        }
+        Log("[ac] 卫戍状态句柄 gm=%p inst=%p st=%p selfB=%p bossB=%p",
+            (void *)g_kAcGameMgr, (void *)g_mAcGameMgrInst,
+            (void *)g_kAcGameStatus, (void *)g_mAcInSelfBattle, (void *)g_mAcInBossBattle);
+    }
+    if (!g_origAcRefreshBoard || !g_origAcRefreshPrep || !g_origAcRefreshDep || !g_origAcRefreshBond)
+    {
+        Il2CppClass *kdc = FindClassEx("Torappu.Battle.AutoChess.DataConverter",
+                                       "Torappu.Battle.AutoChess", "DataConverter");
+        HMODULE gaH = GetModuleHandleA("GameAssembly.dll");
+        if (!g_origAcRefreshBoard)
+        {
+            MethodInfo *mRef = kdc ? FindNonGenericMethod(kdc, "Refresh", 2, "AutoChessBattleBoardStatus", "ScenePlayerRunTimeData") : nullptr;
+            void *fn = mRef ? *(void **)mRef : (gaH ? (void *)((char *)gaH + 0xBEF750) : nullptr);
+            if (fn) g_origAcRefreshBoard = il2cpp::hook::Detour(fn, (void *)DetourAcRefreshBoard);
+        }
+        if (!g_origAcRefreshPrep)
+        {
+            MethodInfo *mPrep = kdc ? FindNonGenericMethod(kdc, "Refresh", 2, "AutoChessBattlePreparationStatus", "ScenePlayerRunTimeData") : nullptr;
+            void *fn = mPrep ? *(void **)mPrep : (gaH ? (void *)((char *)gaH + 0xBEF000) : nullptr);
+            if (fn) g_origAcRefreshPrep = il2cpp::hook::Detour(fn, (void *)DetourAcRefreshPrep);
+        }
+        if (!g_origAcRefreshDep)
+        {
+            MethodInfo *mDep = kdc ? FindNonGenericMethod(kdc, "Refresh", 2, "AutoChessBattlePlayerDeploymentInfo", "ScenePlayerRunTimeData") : nullptr;
+            void *fn = mDep ? *(void **)mDep : (gaH ? (void *)((char *)gaH + 0xBF0190) : nullptr);
+            if (fn) g_origAcRefreshDep = il2cpp::hook::Detour(fn, (void *)DetourAcRefreshDep);
+        }
+        if (!g_origAcRefreshBond)
+        {
+            MethodInfo *mBond = kdc ? FindNonGenericMethod(kdc, "Refresh", 2, "AutoChessBattleChessBondInfo", "GarrisonBond") : nullptr;
+            void *fn = mBond ? *(void **)mBond : (gaH ? (void *)((char *)gaH + 0xBEE9F0) : nullptr);
+            if (fn) g_origAcRefreshBond = il2cpp::hook::Detour(fn, (void *)DetourAcRefreshBond);
+        }
+        Log("[ac] DataConverter 刷新持久钩子 board=%p prep=%p dep=%p bond=%p",
+            g_origAcRefreshBoard, g_origAcRefreshPrep, g_origAcRefreshDep, g_origAcRefreshBond);
     }
     // ★ 已摘除：AutoChessAddCharacterExtraBondCnt.Execute(0x109DD50) 的 hook。
     //   已验证「获得时 +N」是准备期服务端计算下发，这个节点从未被调用；
@@ -10099,6 +11039,32 @@ void ArkDeployReady()
         {
             g_mTalentDup     = FindNonGenericMethod(g_kTalentData, "Duplicate", 0);
             g_mTalentGetDesc = FindNonGenericMethod(g_kTalentData, "GetDescription", 0);
+        }
+        g_kEquipTalentData = FindClassEx("Torappu.EquipTalentData", "Torappu", "EquipTalentData");
+        if (g_charCls)
+        {
+            FieldInfo *fdir = ArkReflectFindField(g_charCls, "_directionTransform", nullptr);
+            if (fdir && api.il2cpp_field_get_offset) g_offCharDirTf = api.il2cpp_field_get_offset(fdir);
+        }
+        {
+            Il2CppClass *kRr = FindClassEx("Torappu.Battle.ResourceRouter", "Torappu.Battle", "ResourceRouter");
+            if (kRr && !g_mGetEquipPath) g_mGetEquipPath = FindNonGenericMethod(kRr, "GetEquipPath", 1);
+            Il2CppClass *kUeu = FindClassEx("Torappu.Battle.UniEquip.UniEquipUtil", "Torappu.Battle.UniEquip", "UniEquipUtil");
+            HMODULE gaH = GetModuleHandleA("GameAssembly.dll");
+            if (!g_origAddEquipTalentData)
+            {
+                MethodInfo *mAet = kUeu ? FindNonGenericMethod(kUeu, "AddEquipTalentData", 7) : nullptr;
+                void *fAet = (mAet && *(void **)mAet) ? *(void **)mAet : (gaH ? (void *)((char *)gaH + 0xF4BA70) : nullptr);
+                if (fAet) g_origAddEquipTalentData = il2cpp::hook::Detour(fAet, (void *)DetourAddEquipTalentData);
+            }
+            if (!g_origReplaceTalentPrefab)
+            {
+                MethodInfo *mRtp = kUeu ? FindNonGenericMethod(kUeu, "ReplaceTalentPrefab", 8) : nullptr;
+                void *fRtp = (mRtp && *(void **)mRtp) ? *(void **)mRtp : (gaH ? (void *)((char *)gaH + 0xF4CFF0) : nullptr);
+                if (fRtp) g_origReplaceTalentPrefab = il2cpp::hook::Detour(fRtp, (void *)DetourReplaceTalentPrefab);
+            }
+            Log("[equip] 跨干员模组保底钩子 addTal=%p repPf=%p dirTfOff=0x%zx eqPath=%p",
+                g_origAddEquipTalentData, g_origReplaceTalentPrefab, g_offCharDirTf, (void *)g_mGetEquipPath);
         }
         Il2CppClass *kFmt = FindClassEx("Torappu.FormatUtil", "Torappu", "FormatUtil");
         if (kFmt) g_mFormatRichText = FindNonGenericMethod(kFmt, "FormatRichTextFromData", 1, "String");
@@ -10525,6 +11491,7 @@ void ArkDeployPump()
     if (InterlockedExchange(&g_addKeyReq, 0)) DoAddKey();
     if (InterlockedExchange(&g_bbWriteReq, 0)) DoWriteBlackboard();
     if (InterlockedExchange(&g_swapReq, 0)) DoSwapSpawn();
+    if (InterlockedExchange(&g_acBondSetReq, 0)) { ArkGuardSetAction("pump.acbondset"); DoAcBondSet(true); }
 
     if (InterlockedCompareExchange(&g_advState, 2, 1) == 1)
     {
@@ -11166,7 +12133,20 @@ static void WebRunPendingJob()
     if (InterlockedExchange(&g_instantWinReq, 0)) Log("[cheat] 立即胜利：待接入（需要结算入口）");
     if (InterlockedExchange(&g_acSelectReq, 0)) { ArkGuardSetAction("job.acselect"); DoAcSelect(); }
     if (InterlockedExchange(&g_acBondListReq, 0)) { ArkGuardSetAction("job.acbondlist"); DoAcBondList(); }
-    if (InterlockedExchange(&g_acBondSetReq, 0)) { ArkGuardSetAction("job.acbondset"); DoAcBondSet(); }
+    if (InterlockedCompareExchange(&g_acBondSetReq, 0, 0) != 0)
+    {
+        // 战斗内由游戏主线程 ArkDeployPump 执行（安全调用 ReqAddBondStackCount）；
+        // 非战斗、清除覆写或超过 250ms 未被主线程消费时，由 Worker 兜底执行，避免请求挂起。
+        const DWORD age = GetTickCount() - (DWORD)InterlockedCompareExchange(&g_acBondSetTick, 0, 0);
+        if (!ArkBattleLive() || g_acBondClearMode || age >= 250)
+        {
+            if (InterlockedExchange(&g_acBondSetReq, 0))
+            {
+                ArkGuardSetAction("job.acbondset");
+                DoAcBondSet(false);
+            }
+        }
+    }
     // ★ 已删除：每 500ms 把覆盖值回写 GarrisonBond 字段 + 调 RefreshBonds。
     //   那会形成正反馈：写字段 → 游戏判定层数变化 → 触发加层 → 又变化 → 循环。
     //   实测 0.2 秒一批 AddBondCount、层数暴涨、并且每轮还调一次重函数 RefreshBonds，
@@ -11453,8 +12433,8 @@ int ArkWebAdvStateJson(char *out, int cap)
         }
         JsonEsc(tokEsc, sizeof(tokEsc), r.tokenKey);
         n += snprintf(out + n, cap - n,
-            "%s{\"i\":%d,\"target\":\"%s\",\"targetName\":\"%s\",\"src\":\"%s\",\"srcName\":\"%s\",\"idx\":%d,\"talentName\":\"%s\",\"token\":\"%s\"}",
-            i ? "," : "", (int)i, tid, tnEsc, sid, snEsc, r.talentIdx, talEsc, tokEsc);
+            "%s{\"i\":%d,\"target\":\"%s\",\"targetName\":\"%s\",\"src\":\"%s\",\"srcName\":\"%s\",\"idx\":%d,\"rep\":%d,\"talentName\":\"%s\",\"token\":\"%s\"}",
+            i ? "," : "", (int)i, tid, tnEsc, sid, snEsc, r.talentIdx, r.replaceSlot, talEsc, tokEsc);
     }
     n += snprintf(out + n, cap - n, "],\"rangeOn\":%d,\"rangeRules\":[", g_rangeOn ? 1 : 0);
     for (LONG i = 0; i < g_rangeRuleN && i < RANGE_RULE_MAX && n < cap - 400; ++i)
@@ -11620,13 +12600,14 @@ int ArkWebAdvSetTalent(int on, const char *srcCharId, char *out, int cap)
     return ArkWebAdvStateJson(out, cap);
 }
 
-int ArkWebAdvTalentRuleAdd(const char *targetId, const char *srcId, int talentIdx, char *out, int cap)
+int ArkWebAdvTalentRuleAdd(const char *targetId, const char *srcId, int talentIdx, int replaceSlot, char *out, int cap)
 {
     if (!targetId || !targetId[0] || !srcId || !srcId[0])
     {
         snprintf(g_msg, sizeof(g_msg), "请选择目标干员与来源干员");
         return ArkWebAdvStateJson(out, cap);
     }
+    if (replaceSlot < -2 || replaceSlot > 2) replaceSlot = -1;
     int pos = -1;
     const LONG n = g_talentRuleN;
     for (LONG i = 0; i < n; ++i)
@@ -11636,6 +12617,7 @@ int ArkWebAdvTalentRuleAdd(const char *targetId, const char *srcId, int talentId
             g_talentRules[i].talentIdx == talentIdx)
         {
             pos = (int)i;
+            g_talentRules[pos].replaceSlot = replaceSlot;
             break;
         }
     }
@@ -11651,6 +12633,7 @@ int ArkWebAdvTalentRuleAdd(const char *targetId, const char *srcId, int talentId
         snprintf(g_talentRules[pos].targetId, sizeof(g_talentRules[pos].targetId), "%s", targetId);
         snprintf(g_talentRules[pos].srcId, sizeof(g_talentRules[pos].srcId), "%s", srcId);
         g_talentRules[pos].talentIdx = talentIdx;
+        g_talentRules[pos].replaceSlot = replaceSlot;
         g_talentRules[pos].enabled = 1;
         InterlockedExchange(&g_talentRuleN, n + 1);
     }
@@ -11662,9 +12645,34 @@ int ArkWebAdvTalentRuleAdd(const char *targetId, const char *srcId, int talentId
     snprintf(g_msg, sizeof(g_msg), "已添加规则：%s ← %s",
              g_talentRules[pos].targetName[0] ? g_talentRules[pos].targetName : targetId,
              g_talentRules[pos].talentName[0] ? g_talentRules[pos].talentName : srcId);
-    Log("[talent] 新增规则 #%d：%s(%s) <- %s(%s) idx=%d (%s)",
-        pos, g_talentRules[pos].targetName, targetId, g_talentRules[pos].srcName, srcId, talentIdx, g_talentRules[pos].talentName);
+    Log("[talent] 新增规则 #%d：%s(%s) <- %s(%s) idx=%d rep=%d (%s)",
+        pos, g_talentRules[pos].targetName, targetId, g_talentRules[pos].srcName, srcId,
+        talentIdx, replaceSlot, g_talentRules[pos].talentName);
     return ArkWebAdvStateJson(out, cap);
+}
+
+void ArkDeployCollectTalentPreloadForChar(const char *charId,
+                                          char outSrcChars[][48], int maxChars, int *outCharN,
+                                          char outTokKeys[][64], int maxToks, int *outTokN)
+{
+    if (outCharN) *outCharN = 0;
+    if (outTokN) *outTokN = 0;
+    if (!g_copyTalent || g_talentRuleN <= 0 || !charId || !charId[0]) return;
+    const LONG rn = g_talentRuleN;
+    for (LONG ri = 0; ri < rn; ++ri)
+    {
+        const TalentRule &rule = g_talentRules[ri];
+        if (!rule.enabled || strcmp(rule.targetId, charId) != 0) continue;
+        if (outSrcChars && outCharN && *outCharN < maxChars && rule.srcId[0])
+        {
+            bool dup = false;
+            for (int i = 0; i < *outCharN; ++i)
+                if (strcmp(outSrcChars[i], rule.srcId) == 0) { dup = true; break; }
+            if (!dup) snprintf(outSrcChars[(*outCharN)++], 48, "%s", rule.srcId);
+        }
+        if (outTokKeys && outTokN && *outTokN < maxToks)
+            CollectTokensForRule(rule, outTokKeys, outTokN, maxToks);
+    }
 }
 
 int ArkWebAdvTalentRuleDel(int idx, int clearAll, char *out, int cap)

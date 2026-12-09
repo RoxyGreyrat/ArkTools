@@ -211,6 +211,7 @@ static MethodInfo *GFindMethod(Il2CppClass *k, const char *name, int argc)
 
 // ---------------------------------------------------------------- 数据结构
 #define GRAFT_SKILL_MAX 32
+#define GRAFT_EQUIP_MAX 32
 
 struct SkillGraftRule
 {
@@ -222,7 +223,16 @@ struct SkillGraftRule
     int  infDur;
 };
 
+struct EquipGraftRule
+{
+    char targetId[48];
+    char equipId[64];
+    int  equipLv;
+    char ownerId[48];
+};
+
 static CRITICAL_SECTION g_grCs;
+static CRITICAL_SECTION g_qCs;
 static volatile LONG    g_grCsInit = 0;
 static volatile LONG    g_grIniLoaded = 0;
 
@@ -230,24 +240,35 @@ static volatile LONG   g_graftOn = 0;
 static SkillGraftRule  g_graftRules[GRAFT_SKILL_MAX];
 static int             g_graftN = 0;
 
+static volatile LONG   g_equipOn = 0;
+static EquipGraftRule  g_equipRules[GRAFT_EQUIP_MAX];
+static int             g_equipN = 0;
+
 // IL2CPP 类与方法
-static Il2CppClass *g_kCharDb       = nullptr;
-static Il2CppClass *g_kSkillDb      = nullptr;
-static Il2CppClass *g_kBcd          = nullptr;
-static Il2CppClass *g_kDataConv     = nullptr;
+static Il2CppClass *g_kCharDb         = nullptr;
+static Il2CppClass *g_kSkillDb        = nullptr;
+static Il2CppClass *g_kUniEquipDb     = nullptr;
+static Il2CppClass *g_kBattleEquipDb  = nullptr;
+static Il2CppClass *g_kUniqueEquipPair = nullptr;
+static Il2CppClass *g_kBcd            = nullptr;
+static Il2CppClass *g_kDataConv       = nullptr;
 
 static size_t      g_offCharSkills    = 0xE8;
+static size_t      g_offUeDbData      = 0;
+static size_t      g_offBeDbMap       = 0;
 static MethodInfo *g_mCharTryGet      = nullptr;
 static MethodInfo *g_mCharTryGetAlt   = nullptr;
 static MethodInfo *g_mSkillGetOrDef   = nullptr;
 static MethodInfo *g_mDcGetSkillData  = nullptr;
 static MethodInfo *g_mSkillDup        = nullptr;
 static MethodInfo *g_mConvertInternal = nullptr;
+static MethodInfo *g_mUeDbInstData    = nullptr;
 
 static void *g_origConvPlayerData   = nullptr;
 
 // Web 元数据同步查询槽（在 ArkGraftTick 中安全调用 IL2CPP）
 static volatile LONG g_qPending = 0;
+static volatile LONG g_qKind = 0;   // 1 = char skills, 2 = char equips
 static char          g_qChar[48] = { 0 };
 static char         *g_qOut = nullptr;
 static int           g_qCap = 0;
@@ -256,7 +277,10 @@ static HANDLE        g_qEvent = nullptr;
 static void EnsureGrCs()
 {
     if (InterlockedCompareExchange(&g_grCsInit, 1, 0) == 0)
+    {
         InitializeCriticalSection(&g_grCs);
+        InitializeCriticalSection(&g_qCs);
+    }
 }
 
 static void GrLock()   { EnsureGrCs(); EnterCriticalSection(&g_grCs); }
@@ -330,11 +354,28 @@ static void GrSaveSkillIniLocked()
     free(body);
 }
 
+static void GrSaveEquipIniLocked()
+{
+    char *body = (char *)malloc(8192);
+    if (!body) return;
+    size_t o = 0;
+    o += (size_t)snprintf(body + o, 8192 - o, "; ArkTools 跨干员模组改装配置\r\non=%d\r\n", g_equipOn ? 1 : 0);
+    for (int i = 0; i < g_equipN && o + 220 < 8192; ++i)
+    {
+        const EquipGraftRule &r = g_equipRules[i];
+        o += (size_t)snprintf(body + o, 8192 - o, "rule%d=%s|%s|%d|%s\r\n",
+                              i, r.targetId, r.equipId, r.equipLv, r.ownerId);
+    }
+    GrIniWriteSection("EquipGraft", body);
+    free(body);
+}
+
 static void GrLoadIni()
 {
     GrLock();
     if (InterlockedCompareExchange(&g_grIniLoaded, 1, 0) != 0) { GrUnlock(); return; }
     g_graftN = 0;
+    g_equipN = 0;
 
     wchar_t path[MAX_PATH] = { 0 };
     if (ArkSettingsPathW(path, MAX_PATH, L"arktools.ini"))
@@ -357,7 +398,9 @@ static void GrLoadIni()
                     else sect[0] = 0;
                     continue;
                 }
-                if (!GEqNoCase(sect, "SkillGraft")) continue;
+                const bool isSkillSec = GEqNoCase(sect, "SkillGraft");
+                const bool isEquipSec = GEqNoCase(sect, "EquipGraft");
+                if (!isSkillSec && !isEquipSec) continue;
                 char *eq = strchr(p, '=');
                 if (!eq) continue;
                 *eq = 0;
@@ -365,31 +408,63 @@ static void GrLoadIni()
                 GTrim(k); GTrim(v);
                 if (!k[0]) continue;
 
-                if (GEqNoCase(k, "on")) { InterlockedExchange(&g_graftOn, atoi(v) != 0 ? 1 : 0); continue; }
-                if (strncmp(k, "rule", 4) == 0 && g_graftN < GRAFT_SKILL_MAX)
+                if (isSkillSec)
                 {
-                    char *flds[6] = { 0 };
-                    int nf = 0;
-                    char *cur = v;
-                    while (cur && nf < 6)
+                    if (GEqNoCase(k, "on")) { InterlockedExchange(&g_graftOn, atoi(v) != 0 ? 1 : 0); continue; }
+                    if (strncmp(k, "rule", 4) == 0 && g_graftN < GRAFT_SKILL_MAX)
                     {
-                        flds[nf++] = cur;
-                        char *bar = strchr(cur, '|');
-                        if (!bar) break;
-                        *bar = 0;
-                        cur = bar + 1;
+                        char *flds[6] = { 0 };
+                        int nf = 0;
+                        char *cur = v;
+                        while (cur && nf < 6)
+                        {
+                            flds[nf++] = cur;
+                            char *bar = strchr(cur, '|');
+                            if (!bar) break;
+                            *bar = 0;
+                            cur = bar + 1;
+                        }
+                        if (nf >= 4 && flds[0][0] && flds[3][0])
+                        {
+                            SkillGraftRule &r = g_graftRules[g_graftN++];
+                            snprintf(r.targetId, sizeof(r.targetId), "%s", flds[0]);
+                            snprintf(r.srcId, sizeof(r.srcId), "%s", flds[1]);
+                            r.srcSkillIdx = atoi(flds[2]);
+                            snprintf(r.srcSkillId, sizeof(r.srcSkillId), "%s", flds[3]);
+                            r.lvl = nf >= 5 ? atoi(flds[4]) : 10;
+                            if (r.lvl < 1) r.lvl = 1;
+                            if (r.lvl > 10) r.lvl = 10;
+                            r.infDur = (nf >= 6 && atoi(flds[5]) != 0) ? 1 : 0;
+                        }
                     }
-                    if (nf >= 4 && flds[0][0] && flds[3][0])
+                }
+                else if (isEquipSec)
+                {
+                    if (GEqNoCase(k, "on")) { InterlockedExchange(&g_equipOn, atoi(v) != 0 ? 1 : 0); continue; }
+                    if (strncmp(k, "rule", 4) == 0 && g_equipN < GRAFT_EQUIP_MAX)
                     {
-                        SkillGraftRule &r = g_graftRules[g_graftN++];
-                        snprintf(r.targetId, sizeof(r.targetId), "%s", flds[0]);
-                        snprintf(r.srcId, sizeof(r.srcId), "%s", flds[1]);
-                        r.srcSkillIdx = atoi(flds[2]);
-                        snprintf(r.srcSkillId, sizeof(r.srcSkillId), "%s", flds[3]);
-                        r.lvl = nf >= 5 ? atoi(flds[4]) : 10;
-                        if (r.lvl < 1) r.lvl = 1;
-                        if (r.lvl > 10) r.lvl = 10;
-                        r.infDur = (nf >= 6 && atoi(flds[5]) != 0) ? 1 : 0;
+                        char *flds[4] = { 0 };
+                        int nf = 0;
+                        char *cur = v;
+                        while (cur && nf < 4)
+                        {
+                            flds[nf++] = cur;
+                            char *bar = strchr(cur, '|');
+                            if (!bar) break;
+                            *bar = 0;
+                            cur = bar + 1;
+                        }
+                        if (nf >= 2 && flds[0][0] && flds[1][0])
+                        {
+                            EquipGraftRule &r = g_equipRules[g_equipN++];
+                            memset(&r, 0, sizeof(r));
+                            snprintf(r.targetId, sizeof(r.targetId), "%s", flds[0]);
+                            snprintf(r.equipId, sizeof(r.equipId), "%s", flds[1]);
+                            r.equipLv = nf >= 3 ? atoi(flds[2]) : 3;
+                            if (r.equipLv < 1) r.equipLv = 1;
+                            if (r.equipLv > 3) r.equipLv = 3;
+                            if (nf >= 4 && flds[3][0]) snprintf(r.ownerId, sizeof(r.ownerId), "%s", flds[3]);
+                        }
                     }
                 }
             }
@@ -397,7 +472,8 @@ static void GrLoadIni()
         }
     }
     GrUnlock();
-    Log("[graft] INI 已加载（技能缝合 on=%ld 规则=%d）", g_graftOn, g_graftN);
+    Log("[graft] INI 已加载（技能缝合 on=%ld 规则=%d | 模组改装 on=%ld 规则=%d）",
+        g_graftOn, g_graftN, g_equipOn, g_equipN);
 }
 
 // ---------------------------------------------------------------- DB 读取辅助（绝不调 CharacterUtil）
@@ -500,6 +576,206 @@ static void FindDonorMainSkillMeta(const char *srcCharId, const char *skillId,
     }
 }
 
+// ---------------------------------------------------------------- UniEquipDB / BattleUniEquipDB 辅助
+static size_t GFindFieldOffWalk(Il2CppClass *klass, const char *name)
+{
+    Il2CppApi &api = ir::Api();
+    if (!klass || !name || !api.il2cpp_class_get_field_from_name || !api.il2cpp_field_get_offset) return 0;
+    for (Il2CppClass *k = klass; k; k = api.il2cpp_class_get_parent ? api.il2cpp_class_get_parent(k) : nullptr)
+    {
+        FieldInfo *f = api.il2cpp_class_get_field_from_name(k, name);
+        if (f) return api.il2cpp_field_get_offset(f);
+    }
+    return 0;
+}
+
+static void *DictFindStrKey(void *dict, const char *wantKey)
+{
+    if (!GObjReadable(dict) || !wantKey || !wantKey[0]) return nullptr;
+    Il2CppApi &api = ir::Api();
+    if (!api.il2cpp_class_get_field_from_name || !api.il2cpp_field_get_offset) return nullptr;
+    Il2CppClass *dc = *(Il2CppClass **)dict;
+    FieldInfo *fe = api.il2cpp_class_get_field_from_name(dc, "_entries");
+    FieldInfo *fc = api.il2cpp_class_get_field_from_name(dc, "_count");
+    if (!fe || !fc) return nullptr;
+    void *entries = *(void **)((const char *)dict + api.il2cpp_field_get_offset(fe));
+    const int cnt = *(const int *)((const char *)dict + api.il2cpp_field_get_offset(fc));
+    if (!GObjReadable(entries) || cnt <= 0 || cnt > 16384) return nullptr;
+    for (int i = 0; i < cnt; ++i)
+    {
+        const char *e = (const char *)entries + 0x20 + (size_t)i * 0x18;
+        if (*(const int *)e < 0) continue;
+        Il2CppString *k = *(Il2CppString **)(e + 0x08);
+        if (!GObjReadable(k)) continue;
+        const int klen = *(const int *)((const char *)k + 0x10);
+        if (klen <= 0 || klen > 128) continue;
+        char kb[160] = { 0 };
+        GCsToUtf8(k, kb, sizeof(kb));
+        if (strcmp(kb, wantKey) == 0)
+            return *(void **)(e + 0x10);
+    }
+    return nullptr;
+}
+
+static void *LookupUniEquipTable()
+{
+    if (!g_kUniEquipDb) g_kUniEquipDb = GFindClass("Torappu.UniEquipDB", "Torappu", "UniEquipDB");
+    if (!g_kUniEquipDb) return nullptr;
+    if (!g_offUeDbData) g_offUeDbData = GFindFieldOffWalk(g_kUniEquipDb, "m_data");
+    void *db = GReadSingleton(g_kUniEquipDb);
+    if (!GObjReadable(db)) return nullptr;
+    if (g_offUeDbData)
+    {
+        void *tbl = *(void **)((const char *)db + g_offUeDbData);
+        if (GObjReadable(tbl)) return tbl;
+    }
+    if (!g_mUeDbInstData) g_mUeDbInstData = GFindMethod(g_kUniEquipDb, "get_instData", 0);
+    if (g_mUeDbInstData)
+    {
+        void *tbl = ir::Invoke(g_mUeDbInstData, db, nullptr);
+        if (GObjReadable(tbl)) return tbl;
+    }
+    return nullptr;
+}
+
+static void *LookupEquipData(const char *equipId)
+{
+    if (!equipId || !equipId[0]) return nullptr;
+    void *tbl = LookupUniEquipTable();
+    if (!GObjReadable(tbl)) return nullptr;
+    void *equipDict = *(void **)((const char *)tbl + 0x10); // UniEquipTable.equipDict
+    void *ed = DictFindStrKey(equipDict, equipId);
+    return GObjReadable(ed) ? ed : nullptr;
+}
+
+static int LookupEquipMaxLv(const char *equipId)
+{
+    if (!equipId || !equipId[0]) return 0;
+    if (!g_kBattleEquipDb) g_kBattleEquipDb = GFindClass("Torappu.BattleUniEquipDB", "Torappu", "BattleUniEquipDB");
+    if (!g_kBattleEquipDb) return 3;
+    if (!g_offBeDbMap) g_offBeDbMap = GFindFieldOffWalk(g_kBattleEquipDb, "m_dataMap");
+    void *db = GReadSingleton(g_kBattleEquipDb);
+    if (!GObjReadable(db) || !g_offBeDbMap) return 3;
+    void *map = *(void **)((const char *)db + g_offBeDbMap);
+    void *pack = DictFindStrKey(map, equipId);
+    if (!GObjReadable(pack)) return 0;
+    void *phases = *(void **)((const char *)pack + 0x10); // BattleEquipPack.phases (List<BattleEquipPerLevelPack>)
+    if (!GObjReadable(phases)) return 0;
+    Il2CppApi &api = ir::Api();
+    FieldInfo *fs = api.il2cpp_class_get_field_from_name ? api.il2cpp_class_get_field_from_name(*(Il2CppClass **)phases, "_size") : nullptr;
+    if (!fs || !api.il2cpp_field_get_offset) return 3;
+    int n = *(const int *)((const char *)phases + api.il2cpp_field_get_offset(fs));
+    return (n > 0 && n <= 10) ? n : 0;
+}
+
+static void LookupEquipInfo(const char *equipId, char *outName, int nCap, char *outType, int tCap, char *outOwner, int oCap)
+{
+    if (outName && nCap > 0) outName[0] = 0;
+    if (outType && tCap > 0) outType[0] = 0;
+    if (outOwner && oCap > 0) outOwner[0] = 0;
+    void *ed = LookupEquipData(equipId);
+    if (!GObjReadable(ed)) return;
+    if (outName && nCap > 0) GCsToUtf8(*(Il2CppString **)((const char *)ed + 0x18), outName, nCap);
+    if (outOwner && oCap > 0) GCsToUtf8(*(Il2CppString **)((const char *)ed + 0x58), outOwner, oCap);
+    if (outType && tCap > 0)
+    {
+        char t1[32] = { 0 }, t2[32] = { 0 };
+        GCsToUtf8(*(Il2CppString **)((const char *)ed + 0x38), t1, sizeof(t1));
+        GCsToUtf8(*(Il2CppString **)((const char *)ed + 0x40), t2, sizeof(t2));
+        if (t1[0] && t2[0]) snprintf(outType, (size_t)tCap, "%s-%s", t1, t2);
+        else if (t2[0]) snprintf(outType, (size_t)tCap, "%s", t2);
+        else if (t1[0]) snprintf(outType, (size_t)tCap, "%s", t1);
+    }
+}
+
+static void *MakeUniqueEquipPairArray(const char *equipId, int equipLv)
+{
+    Il2CppApi &api = ir::Api();
+    if (!equipId || !equipId[0] || equipLv <= 0 || !api.il2cpp_array_new) return nullptr;
+    if (!g_kUniqueEquipPair)
+    {
+        const ArkClassEntry *ce = ArkReflectFindClass("UniqueEquipPair");
+        if (ce && ce->klass) g_kUniqueEquipPair = ce->klass;
+    }
+    if (!g_kUniqueEquipPair) return nullptr;
+    Il2CppString *ks = GNewStr(equipId);
+    if (!ks) return nullptr;
+    _Il2CppArray *arr = api.il2cpp_array_new(g_kUniqueEquipPair, 1);
+    if (!arr) return nullptr;
+    int lv = equipLv < 1 ? 1 : (equipLv > 3 ? 3 : equipLv);
+    // UniqueEquipPair : ValueType { string key (+0x00 inline); int level (+0x08 inline); }
+    memcpy((char *)arr + 0x20, &ks, sizeof(void *));
+    memcpy((char *)arr + 0x28, &lv, sizeof(int));
+    return arr;
+}
+
+static void BuildCharEquipsJson(const char *charId, char *out, int cap)
+{
+    if (!out || cap <= 0) return;
+    out[0] = 0;
+    char cname[96] = { 0 };
+    LookupCharName(charId, cname, sizeof(cname));
+    char ecid[96], ecnm[160];
+    GJsonEsc(ecid, sizeof(ecid), charId ? charId : "");
+    GJsonEsc(ecnm, sizeof(ecnm), cname);
+
+    int o = snprintf(out, (size_t)cap, "{\"ok\":1,\"char\":\"%s\",\"name\":\"%s\",\"equips\":[", ecid, ecnm);
+    void *tbl = LookupUniEquipTable();
+    int wrote = 0;
+    if (GObjReadable(tbl) && charId && charId[0])
+    {
+        void *equipDict = *(void **)((const char *)tbl + 0x10);
+        void *charEquip = *(void **)((const char *)tbl + 0x30); // Dictionary<string, List<string>>
+        void *idList = DictFindStrKey(charEquip, charId);
+        Il2CppApi &api = ir::Api();
+        if (GObjReadable(idList) && api.il2cpp_class_get_field_from_name && api.il2cpp_field_get_offset)
+        {
+            Il2CppClass *lc = *(Il2CppClass **)idList;
+            FieldInfo *fi = api.il2cpp_class_get_field_from_name(lc, "_items");
+            FieldInfo *fs = api.il2cpp_class_get_field_from_name(lc, "_size");
+            if (fi && fs)
+            {
+                void *arr = *(void **)((const char *)idList + api.il2cpp_field_get_offset(fi));
+                const int n = *(const int *)((const char *)idList + api.il2cpp_field_get_offset(fs));
+                if (GObjReadable(arr) && n > 0 && n <= 32)
+                {
+                    Il2CppString **items = (Il2CppString **)((const char *)arr + 0x20);
+                    for (int i = 0; i < n && o + 360 < cap; ++i)
+                    {
+                        if (!GObjReadable(items[i])) continue;
+                        char eid[64] = { 0 };
+                        GCsToUtf8(items[i], eid, sizeof(eid));
+                        if (!eid[0]) continue;
+                        void *ed = DictFindStrKey(equipDict, eid);
+                        if (!GObjReadable(ed)) continue;
+                        const int eqType = *(const int *)((const char *)ed + 0x88); // 0=INITIAL, 1=ADVANCED
+                        const int maxLv = LookupEquipMaxLv(eid);
+                        if (eqType == 0 && maxLv <= 0) continue; // 跳过无战斗效果的初始证章
+                        char enm[128] = { 0 }, t1[32] = { 0 }, t2[32] = { 0 }, typ[72] = { 0 }, own[48] = { 0 };
+                        GCsToUtf8(*(Il2CppString **)((const char *)ed + 0x18), enm, sizeof(enm));
+                        GCsToUtf8(*(Il2CppString **)((const char *)ed + 0x38), t1, sizeof(t1));
+                        GCsToUtf8(*(Il2CppString **)((const char *)ed + 0x40), t2, sizeof(t2));
+                        GCsToUtf8(*(Il2CppString **)((const char *)ed + 0x58), own, sizeof(own));
+                        if (t1[0] && t2[0]) snprintf(typ, sizeof(typ), "%s-%s", t1, t2);
+                        else if (t2[0]) snprintf(typ, sizeof(typ), "%s", t2);
+                        else snprintf(typ, sizeof(typ), "%s", t1);
+                        char eeid[128], eenm[192], etyp[128], eown[96];
+                        GJsonEsc(eeid, sizeof(eeid), eid);
+                        GJsonEsc(eenm, sizeof(eenm), enm[0] ? enm : eid);
+                        GJsonEsc(etyp, sizeof(etyp), typ);
+                        GJsonEsc(eown, sizeof(eown), own[0] ? own : charId);
+                        o += snprintf(out + o, (size_t)(cap - o),
+                            "%s{\"id\":\"%s\",\"name\":\"%s\",\"type\":\"%s\",\"maxLv\":%d,\"owner\":\"%s\"}",
+                            wrote++ ? "," : "", eeid, eenm, etyp, maxLv > 0 ? maxLv : 3, eown);
+                    }
+                }
+            }
+        }
+    }
+    snprintf(out + o, (size_t)(cap - o), "]}");
+    Log("[graft] char_equips %s -> %d equips", charId ? charId : "", wrote);
+}
+
 // ---------------------------------------------------------------- 元数据 JSON 构造（Worker 线程安全调 IL2CPP）
 static void BuildCharMetaJson(const char *charId, char *out, int cap)
 {
@@ -564,7 +840,7 @@ static void BuildCharMetaJson(const char *charId, char *out, int cap)
     Log("[graft] char_meta %s -> %d skills (skArr=%p len=%d)", charId, wrote, skArr, sn);
 }
 
-// ---------------------------------------------------------------- BattleDataConverter Hook（仅跨干员技能缝合）
+// ---------------------------------------------------------------- BattleDataConverter Hook（跨干员技能缝合 + 模组改装）
 static bool BcdTokenArrContains(void *tokArr, const char *tokKey, uint32_t hostUid)
 {
     uint32_t n = GArrayLen(tokArr);
@@ -583,6 +859,86 @@ static bool BcdTokenArrContains(void *tokArr, const char *tokKey, uint32_t hostU
     return false;
 }
 
+static bool ApplySkillGraftToSingleBcd(void *bcd, const SkillGraftRule *rules, int rn,
+                                       void *existingTokArr, int playerSide, void *levelData,
+                                       void **outTokBcd)
+{
+    if (outTokBcd) *outTokBcd = nullptr;
+    if (!GObjReadable(bcd) || !rules || rn <= 0) return false;
+    char tid[48] = { 0 };
+    GCsToUtf8(*(Il2CppString **)((const char *)bcd + 0x10), tid, sizeof(tid));
+    if (!tid[0]) return false;
+
+    for (int ri = 0; ri < rn; ++ri)
+    {
+        if (strcmp(rules[ri].targetId, tid) != 0) continue;
+        void *sd = FetchSkillDataCopy(rules[ri].srcSkillId, rules[ri].lvl);
+        if (!GObjReadable(sd)) continue;
+
+        char prefKey[64] = { 0 }, tokKey[64] = { 0 };
+        FindDonorMainSkillMeta(rules[ri].srcId, rules[ri].srcSkillId,
+                               prefKey, sizeof(prefKey), tokKey, sizeof(tokKey));
+        if (prefKey[0])
+        {
+            Il2CppString *ps = GNewStr(prefKey);
+            if (ps) memcpy((char *)sd + 0x50, &ps, sizeof(void *));
+        }
+        if (rules[ri].infDur)
+        {
+            float dur = *(const float *)((const char *)sd + 0x58);
+            if (dur > 0.0f)
+            {
+                float inf = 99999.0f;
+                memcpy((char *)sd + 0x58, &inf, sizeof(float));
+            }
+        }
+
+        memcpy((char *)bcd + 0x110, &sd, sizeof(void *));
+        Log("[graft] 技能缝合：%s <- %s(%s Lv%d%s)",
+            tid, rules[ri].srcId, rules[ri].srcSkillId, rules[ri].lvl,
+            rules[ri].infDur ? " 永续" : "");
+
+        if (tokKey[0] && g_mConvertInternal)
+        {
+            uint32_t huid = *(const uint32_t *)((const char *)bcd + 0x6C);
+            if (!existingTokArr || !BcdTokenArrContains(existingTokArr, tokKey, huid))
+            {
+                Il2CppString *tks = GNewStr(tokKey);
+                Il2CppString *tskin = nullptr;
+                void *hostSkinData = *(void **)((const char *)bcd + 0x60);
+                if (GObjReadable(hostSkinData))
+                    tskin = *(Il2CppString **)((const char *)hostSkinData + 0x10);
+                bool bTrue = true, bFalse = false;
+                void *ca[8] = { tks, nullptr, &bTrue, &bFalse, tskin, &bTrue, &playerSide, levelData };
+                Il2CppObject *tb = ir::Invoke(g_mConvertInternal, nullptr, ca);
+                if (GObjReadable(tb))
+                {
+                    unsigned char one = 1;
+                    memcpy((char *)tb + 0x90, &one, 1);
+                    Il2CppString *hk = *(Il2CppString **)((const char *)bcd + 0x10);
+                    memcpy((char *)tb + 0x98, &hk, sizeof(void *));
+                    memcpy((char *)tb + 0xA0, &huid, 4);
+                    int initCnt = 5;
+                    memcpy((char *)tb + 0xA4, &initCnt, 4);
+                    if (outTokBcd) *outTokBcd = tb;
+
+                    uint32_t tokUid = *(const uint32_t *)((const char *)tb + 0x6C);
+                    uint32_t curHostTok = *(const uint32_t *)((const char *)bcd + 0xA0);
+                    if (curHostTok == 0 && tokUid != 0)
+                    {
+                        Il2CppString *tk2 = *(Il2CppString **)((const char *)tb + 0x10);
+                        memcpy((char *)bcd + 0x98, &tk2, sizeof(void *));
+                        memcpy((char *)bcd + 0xA0, &tokUid, 4);
+                    }
+                    Log("[graft] 自动补充召唤物预加载：%s -> 宿主 %s", tokKey, tid);
+                }
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
 static void *DetourConvertToBattlePlayerData(void *slots, void *levelData, int difficulty,
                                             void *assistChar, bool isMemory, int playerSide,
                                             bool resetIdFlag, bool skillSelPredef, void *mi)
@@ -591,7 +947,77 @@ static void *DetourConvertToBattlePlayerData(void *slots, void *levelData, int d
     Fn orig = (Fn)g_origConvPlayerData;
     if (!orig) return nullptr;
 
+    // 进战转换前：按跨干员模组改装规则临时改写 AdvancedCharacterInst.uniEquipIds (+0x58)，转换后立即还原
+    struct SlotEquipRestore { void *slot; void *oldArr; };
+    SlotEquipRestore restores[32];
+    int restoreN = 0;
+
+    if (g_equipOn && g_equipN > 0)
+    {
+        GrLock();
+        EquipGraftRule eqRules[GRAFT_EQUIP_MAX];
+        int en = g_equipN;
+        if (en > 0) memcpy(eqRules, g_equipRules, (size_t)en * sizeof(EquipGraftRule));
+        GrUnlock();
+
+        auto patchOneSlot = [&](void *slot) {
+            if (!GObjReadable(slot) || restoreN >= 32) return;
+            char cid[48] = { 0 };
+            GCsToUtf8(*(Il2CppString **)((const char *)slot + 0x10), cid, sizeof(cid));
+            if (!cid[0]) return;
+            for (int ri = 0; ri < en; ++ri)
+            {
+                if (strcmp(eqRules[ri].targetId, cid) != 0) continue;
+                void *newArr = MakeUniqueEquipPairArray(eqRules[ri].equipId, eqRules[ri].equipLv);
+                if (!newArr) break;
+                void *oldArr = *(void **)((const char *)slot + 0x58);
+                restores[restoreN].slot = slot;
+                restores[restoreN].oldArr = oldArr;
+                ++restoreN;
+                memcpy((char *)slot + 0x58, &newArr, sizeof(void *));
+                Log("[graft] 进战模组改装：%s <- %s Lv%d (owner=%s)",
+                    cid, eqRules[ri].equipId, eqRules[ri].equipLv,
+                    eqRules[ri].ownerId[0] ? eqRules[ri].ownerId : "?");
+                break;
+            }
+        };
+
+        if (GObjReadable(slots))
+        {
+            Il2CppApi &api = ir::Api();
+            Il2CppClass *sc = *(Il2CppClass **)slots;
+            FieldInfo *fi = api.il2cpp_class_get_field_from_name ? api.il2cpp_class_get_field_from_name(sc, "_items") : nullptr;
+            FieldInfo *fs = api.il2cpp_class_get_field_from_name ? api.il2cpp_class_get_field_from_name(sc, "_size") : nullptr;
+            if (fi && fs && api.il2cpp_field_get_offset)
+            {
+                void *arr = *(void **)((const char *)slots + api.il2cpp_field_get_offset(fi));
+                const int n = *(const int *)((const char *)slots + api.il2cpp_field_get_offset(fs));
+                if (GObjReadable(arr) && n > 0 && n <= 32)
+                {
+                    void **items = (void **)((const char *)arr + 0x20);
+                    for (int i = 0; i < n; ++i) patchOneSlot(items[i]);
+                }
+            }
+            else
+            {
+                uint32_t an = GArrayLen(slots);
+                if (an > 0 && an <= 32)
+                {
+                    void **items = (void **)((const char *)slots + 0x20);
+                    for (uint32_t i = 0; i < an; ++i) patchOneSlot(items[i]);
+                }
+            }
+        }
+        if (GObjReadable(assistChar)) patchOneSlot(assistChar);
+    }
+
     void *bpd = orig(slots, levelData, difficulty, assistChar, isMemory, playerSide, resetIdFlag, skillSelPredef, mi);
+
+    for (int i = 0; i < restoreN; ++i)
+    {
+        if (GObjReadable(restores[i].slot))
+            memcpy((char *)restores[i].slot + 0x58, &restores[i].oldArr, sizeof(void *));
+    }
 
     Il2CppApi &api = ir::Api();
     if (g_graftOn && g_graftN > 0 && GObjReadable(bpd))
@@ -607,85 +1033,15 @@ static void *DetourConvertToBattlePlayerData(void *slots, void *levelData, int d
         if (cn > 0)
         {
             void **cds = (void **)((const char *)charArr + 0x20);
+            void *oldTokArr = *(void **)((const char *)bpd + 0x20);
             void *newToks[16];
             int ntN = 0;
 
             for (uint32_t ci = 0; ci < cn && ci < 32; ++ci)
             {
-                void *bcd = cds[ci];
-                if (!GObjReadable(bcd)) continue;
-                char tid[48] = { 0 };
-                GCsToUtf8(*(Il2CppString **)((const char *)bcd + 0x10), tid, sizeof(tid));
-                if (!tid[0]) continue;
-
-                for (int ri = 0; ri < rn; ++ri)
-                {
-                    if (strcmp(rules[ri].targetId, tid) != 0) continue;
-                    void *sd = FetchSkillDataCopy(rules[ri].srcSkillId, rules[ri].lvl);
-                    if (!GObjReadable(sd)) continue;
-
-                    char prefKey[64] = { 0 }, tokKey[64] = { 0 };
-                    FindDonorMainSkillMeta(rules[ri].srcId, rules[ri].srcSkillId,
-                                           prefKey, sizeof(prefKey), tokKey, sizeof(tokKey));
-                    if (prefKey[0])
-                    {
-                        Il2CppString *ps = GNewStr(prefKey);
-                        if (ps) memcpy((char *)sd + 0x50, &ps, sizeof(void *));
-                    }
-                    if (rules[ri].infDur)
-                    {
-                        float dur = *(const float *)((const char *)sd + 0x58);
-                        if (dur > 0.0f)
-                        {
-                            float inf = 99999.0f;
-                            memcpy((char *)sd + 0x58, &inf, sizeof(float));
-                        }
-                    }
-
-                    memcpy((char *)bcd + 0x110, &sd, sizeof(void *));
-                    Log("[graft] 技能缝合：%s <- %s(%s Lv%d%s)",
-                        tid, rules[ri].srcId, rules[ri].srcSkillId, rules[ri].lvl,
-                        rules[ri].infDur ? " 永续" : "");
-
-                    if (tokKey[0] && g_mConvertInternal && ntN < 16)
-                    {
-                        void *oldTokArr = *(void **)((const char *)bpd + 0x20);
-                        uint32_t huid = *(const uint32_t *)((const char *)bcd + 0x6C);
-                        if (!BcdTokenArrContains(oldTokArr, tokKey, huid))
-                        {
-                            Il2CppString *tks = GNewStr(tokKey);
-                            Il2CppString *tskin = nullptr;
-                            void *hostSkinData = *(void **)((const char *)bcd + 0x60);
-                            if (GObjReadable(hostSkinData))
-                                tskin = *(Il2CppString **)((const char *)hostSkinData + 0x10);
-                            bool bTrue = true, bFalse = false;
-                            void *ca[8] = { tks, nullptr, &bTrue, &bFalse, tskin, &bTrue, &playerSide, levelData };
-                            Il2CppObject *tb = ir::Invoke(g_mConvertInternal, nullptr, ca);
-                            if (GObjReadable(tb))
-                            {
-                                unsigned char one = 1;
-                                memcpy((char *)tb + 0x90, &one, 1);
-                                Il2CppString *hk = *(Il2CppString **)((const char *)bcd + 0x10);
-                                memcpy((char *)tb + 0x98, &hk, sizeof(void *));
-                                memcpy((char *)tb + 0xA0, &huid, 4);
-                                int initCnt = 5;
-                                memcpy((char *)tb + 0xA4, &initCnt, 4);
-                                newToks[ntN++] = tb;
-
-                                uint32_t tokUid = *(const uint32_t *)((const char *)tb + 0x6C);
-                                uint32_t curHostTok = *(const uint32_t *)((const char *)bcd + 0xA0);
-                                if (curHostTok == 0 && tokUid != 0)
-                                {
-                                    Il2CppString *tk2 = *(Il2CppString **)((const char *)tb + 0x10);
-                                    memcpy((char *)bcd + 0x98, &tk2, sizeof(void *));
-                                    memcpy((char *)bcd + 0xA0, &tokUid, 4);
-                                }
-                                Log("[graft] 自动补充召唤物预加载：%s -> 宿主 %s", tokKey, tid);
-                            }
-                        }
-                    }
-                    break;
-                }
+                void *tb = nullptr;
+                ApplySkillGraftToSingleBcd(cds[ci], rules, rn, oldTokArr, playerSide, levelData, &tb);
+                if (tb && ntN < 16) newToks[ntN++] = tb;
             }
 
             if (ntN > 0 && g_kBcd && api.il2cpp_array_new)
@@ -723,10 +1079,22 @@ void ArkGraftReady()
 
     HMODULE ga = GetModuleHandleA("GameAssembly.dll");
 
-    g_kCharDb   = GFindClass("Torappu.CharacterDB", "Torappu", "CharacterDB");
-    g_kSkillDb  = GFindClass("Torappu.SkillDB", "Torappu", "SkillDB");
-    g_kBcd      = GFindClass("Torappu.Battle.BattleCharacterData", "Torappu.Battle", "BattleCharacterData");
-    g_kDataConv = GFindClass("Torappu.Battle.BattleDataConverter", "Torappu.Battle", "BattleDataConverter");
+    g_kCharDb        = GFindClass("Torappu.CharacterDB", "Torappu", "CharacterDB");
+    g_kSkillDb       = GFindClass("Torappu.SkillDB", "Torappu", "SkillDB");
+    g_kUniEquipDb    = GFindClass("Torappu.UniEquipDB", "Torappu", "UniEquipDB");
+    g_kBattleEquipDb = GFindClass("Torappu.BattleUniEquipDB", "Torappu", "BattleUniEquipDB");
+    if (const ArkClassEntry *ce = ArkReflectFindClass("UniqueEquipPair"))
+        g_kUniqueEquipPair = ce->klass;
+    g_kBcd           = GFindClass("Torappu.Battle.BattleCharacterData", "Torappu.Battle", "BattleCharacterData");
+    g_kDataConv      = GFindClass("Torappu.Battle.BattleDataConverter", "Torappu.Battle", "BattleDataConverter");
+
+    if (g_kUniEquipDb)
+    {
+        g_offUeDbData = GFindFieldOffWalk(g_kUniEquipDb, "m_data");
+        g_mUeDbInstData = GFindMethod(g_kUniEquipDb, "get_instData", 0);
+    }
+    if (g_kBattleEquipDb)
+        g_offBeDbMap = GFindFieldOffWalk(g_kBattleEquipDb, "m_dataMap");
 
     if (g_kCharDb)
     {
@@ -759,18 +1127,94 @@ void ArkGraftReady()
         g_origConvPlayerData = il2cpp::hook::Detour((void *)((char *)ga + 0xB36310), (void *)DetourConvertToBattlePlayerData);
     }
 
-    Log("[graft] 就绪 convHook=%p charDb=%p try=%p alt=%p skOff=0x%zx skillDb=%p dcu=%p",
-        g_origConvPlayerData, (void *)g_kCharDb, (void *)g_mCharTryGet, (void *)g_mCharTryGetAlt,
-        g_offCharSkills, (void *)g_kSkillDb, (void *)g_mDcGetSkillData);
+    Log("[graft] 就绪 convHook=%p charDb=%p skOff=0x%zx skillDb=%p ueDb=%p(off=0x%zx) beDb=%p(off=0x%zx) uePair=%p",
+        g_origConvPlayerData, (void *)g_kCharDb, g_offCharSkills, (void *)g_kSkillDb,
+        (void *)g_kUniEquipDb, g_offUeDbData, (void *)g_kBattleEquipDb, g_offBeDbMap, (void *)g_kUniqueEquipPair);
 }
 
 void ArkGraftTick()
 {
     if (InterlockedExchange(&g_qPending, 0))
     {
-        if (g_qOut && g_qCap > 0) BuildCharMetaJson(g_qChar, g_qOut, g_qCap);
+        const LONG kind = InterlockedCompareExchange(&g_qKind, 0, 0);
+        if (g_qOut && g_qCap > 0)
+        {
+            if (kind == 2) BuildCharEquipsJson(g_qChar, g_qOut, g_qCap);
+            else BuildCharMetaJson(g_qChar, g_qOut, g_qCap);
+        }
         if (g_qEvent) SetEvent(g_qEvent);
     }
+}
+
+// ---------------------------------------------------------------- 跨模块桥接接口
+bool ArkGraftApplySkillToBcd(void *bcd, int playerSide, void *levelData, void **outTokBcd)
+{
+    if (outTokBcd) *outTokBcd = nullptr;
+    if (!g_graftOn || g_graftN <= 0 || !GObjReadable(bcd)) return false;
+    GrLock();
+    SkillGraftRule rules[GRAFT_SKILL_MAX];
+    int rn = g_graftN;
+    if (rn > 0) memcpy(rules, g_graftRules, (size_t)rn * sizeof(SkillGraftRule));
+    GrUnlock();
+    return ApplySkillGraftToSingleBcd(bcd, rules, rn, nullptr, playerSide, levelData, outTokBcd);
+}
+
+bool ArkGraftLookupEquipRule(const char *charId, char *outEquipId, int idCap, int *outLv,
+                             char *outOwnerId, int ownCap)
+{
+    if (outEquipId && idCap > 0) outEquipId[0] = 0;
+    if (outLv) *outLv = 0;
+    if (outOwnerId && ownCap > 0) outOwnerId[0] = 0;
+    if (!g_equipOn || g_equipN <= 0 || !charId || !charId[0]) return false;
+    GrLock();
+    bool hit = false;
+    for (int i = 0; i < g_equipN; ++i)
+    {
+        if (strcmp(g_equipRules[i].targetId, charId) == 0 && g_equipRules[i].equipId[0])
+        {
+            if (outEquipId && idCap > 0) snprintf(outEquipId, (size_t)idCap, "%s", g_equipRules[i].equipId);
+            if (outLv) *outLv = g_equipRules[i].equipLv;
+            if (outOwnerId && ownCap > 0) snprintf(outOwnerId, (size_t)ownCap, "%s", g_equipRules[i].ownerId);
+            hit = true;
+            break;
+        }
+    }
+    GrUnlock();
+    if (hit && outOwnerId && ownCap > 0 && !outOwnerId[0] && outEquipId && outEquipId[0])
+        ArkGraftLookupEquipOwner(outEquipId, outOwnerId, ownCap);
+    return hit;
+}
+
+bool ArkGraftLookupEquipOwner(const char *equipId, char *outOwnerId, int ownCap)
+{
+    if (outOwnerId && ownCap > 0) outOwnerId[0] = 0;
+    if (!equipId || !equipId[0] || !outOwnerId || ownCap <= 0) return false;
+    LookupEquipInfo(equipId, nullptr, 0, nullptr, 0, outOwnerId, ownCap);
+    return outOwnerId[0] != 0;
+}
+
+void *ArkGraftLookupEquipPack(const char *equipId)
+{
+    if (!equipId || !equipId[0]) return nullptr;
+    if (!g_kBattleEquipDb) g_kBattleEquipDb = GFindClass("Torappu.BattleUniEquipDB", "Torappu", "BattleUniEquipDB");
+    if (!g_kBattleEquipDb) return nullptr;
+    if (!g_offBeDbMap) g_offBeDbMap = GFindFieldOffWalk(g_kBattleEquipDb, "m_dataMap");
+    void *db = GReadSingleton(g_kBattleEquipDb);
+    if (!GObjReadable(db) || !g_offBeDbMap) return nullptr;
+    void *map = *(void **)((const char *)db + g_offBeDbMap);
+    void *pack = DictFindStrKey(map, equipId);
+    return GObjReadable(pack) ? pack : nullptr;
+}
+
+int ArkGraftCollectEquipOwnersForChar(const char *charId, char outOwners[][48], int maxN)
+{
+    if (!g_equipOn || g_equipN <= 0 || !charId || !charId[0] || !outOwners || maxN <= 0) return 0;
+    char eqId[64] = { 0 }, own[48] = { 0 };
+    int lv = 0;
+    if (!ArkGraftLookupEquipRule(charId, eqId, sizeof(eqId), &lv, own, sizeof(own))) return 0;
+    if (!own[0] || strcmp(own, charId) == 0) return 0;
+    snprintf(outOwners[0], 48, "%s", own);
+    return 1;
 }
 
 // ---------------------------------------------------------------- Web API
@@ -781,7 +1225,7 @@ int ArkWebGraftStateJson(char *out, int cap)
     int o = 0;
     o += snprintf(out + o, (size_t)(cap - o), "{\"graftOn\":%d,\"graftRules\":[", g_graftOn ? 1 : 0);
 
-    for (int i = 0; i < g_graftN && o + 240 < cap; ++i)
+    for (int i = 0; i < g_graftN && o + 260 < cap; ++i)
     {
         const SkillGraftRule &r = g_graftRules[i];
         char tn[96], sn[96];
@@ -798,25 +1242,61 @@ int ArkWebGraftStateJson(char *out, int cap)
             "\"sIdx\":%d,\"sId\":\"%s\",\"lvl\":%d,\"inf\":%d}",
             i ? "," : "", i, et, etn, es, esn, r.srcSkillIdx, esk, r.lvl, r.infDur);
     }
+    o += snprintf(out + o, (size_t)(cap - o), "],\"equipOn\":%d,\"equipRules\":[", g_equipOn ? 1 : 0);
+    for (int i = 0; i < g_equipN && o + 340 < cap; ++i)
+    {
+        const EquipGraftRule &r = g_equipRules[i];
+        char tn[96] = { 0 }, on[96] = { 0 }, enm[128] = { 0 }, etyp[64] = { 0 }, ownId[48] = { 0 };
+        LookupCharName(r.targetId, tn, sizeof(tn));
+        LookupEquipInfo(r.equipId, enm, sizeof(enm), etyp, sizeof(etyp), ownId, sizeof(ownId));
+        const char *effOwn = r.ownerId[0] ? r.ownerId : ownId;
+        if (effOwn[0]) LookupCharName(effOwn, on, sizeof(on));
+        char et[96], etn[160], eeid[128], eenm[192], eetyp[96], eo[96], eon[160];
+        GJsonEsc(et, sizeof(et), r.targetId);
+        GJsonEsc(etn, sizeof(etn), tn);
+        GJsonEsc(eeid, sizeof(eeid), r.equipId);
+        GJsonEsc(eenm, sizeof(eenm), enm[0] ? enm : r.equipId);
+        GJsonEsc(eetyp, sizeof(eetyp), etyp);
+        GJsonEsc(eo, sizeof(eo), effOwn);
+        GJsonEsc(eon, sizeof(eon), on);
+        o += snprintf(out + o, (size_t)(cap - o),
+            "%s{\"idx\":%d,\"tgt\":\"%s\",\"tgtNm\":\"%s\",\"eqId\":\"%s\",\"eqNm\":\"%s\","
+            "\"eqType\":\"%s\",\"lv\":%d,\"own\":\"%s\",\"ownNm\":\"%s\"}",
+            i ? "," : "", i, et, etn, eeid, eenm, eetyp, r.equipLv, eo, eon);
+    }
     snprintf(out + o, (size_t)(cap - o), "]}");
     GrUnlock();
     return (int)strlen(out);
 }
 
-int ArkWebGraftCharMetaJson(const char *charId, char *out, int cap, int timeoutMs)
+static int GraftRunSyncQuery(int kind, const char *charId, char *out, int cap, int timeoutMs)
 {
     if (!charId || !charId[0] || !out || cap <= 0) return 0;
+    EnsureGrCs();
+    EnterCriticalSection(&g_qCs);
     if (!g_qEvent) g_qEvent = CreateEventA(nullptr, FALSE, FALSE, nullptr);
     ResetEvent(g_qEvent);
     snprintf(g_qChar, sizeof(g_qChar), "%s", charId);
     g_qOut = out;
     g_qCap = cap;
+    InterlockedExchange(&g_qKind, kind);
     InterlockedExchange(&g_qPending, 1);
 
     DWORD wait = WaitForSingleObject(g_qEvent, (DWORD)(timeoutMs > 0 ? timeoutMs : 5000));
     g_qOut = nullptr;
-    if (wait != WAIT_OBJECT_0) return 0;
-    return (int)strlen(out);
+    int len = (wait == WAIT_OBJECT_0) ? (int)strlen(out) : 0;
+    LeaveCriticalSection(&g_qCs);
+    return len;
+}
+
+int ArkWebGraftCharMetaJson(const char *charId, char *out, int cap, int timeoutMs)
+{
+    return GraftRunSyncQuery(1, charId, out, cap, timeoutMs);
+}
+
+int ArkWebGraftCharEquipsJson(const char *charId, char *out, int cap, int timeoutMs)
+{
+    return GraftRunSyncQuery(2, charId, out, cap, timeoutMs);
 }
 
 int ArkWebGraftSkillCfg(int on, const char *action, const char *targetId, const char *srcId,
@@ -853,6 +1333,43 @@ int ArkWebGraftSkillCfg(int on, const char *action, const char *targetId, const 
         }
     }
     GrSaveSkillIniLocked();
+    GrUnlock();
+    return ArkWebGraftStateJson(out, cap);
+}
+
+int ArkWebGraftEquipCfg(int on, const char *action, const char *targetId, const char *equipId,
+                        int equipLv, const char *ownerId, int delIdx, char *out, int cap)
+{
+    GrLock();
+    if (on >= 0) InterlockedExchange(&g_equipOn, on ? 1 : 0);
+    if (action && !strcmp(action, "clear"))
+    {
+        g_equipN = 0;
+    }
+    else if (action && !strcmp(action, "del") && delIdx >= 0 && delIdx < g_equipN)
+    {
+        for (int i = delIdx; i + 1 < g_equipN; ++i) g_equipRules[i] = g_equipRules[i + 1];
+        --g_equipN;
+    }
+    else if (action && !strcmp(action, "add") && targetId && targetId[0] && equipId && equipId[0])
+    {
+        int found = -1;
+        for (int i = 0; i < g_equipN; ++i)
+            if (strcmp(g_equipRules[i].targetId, targetId) == 0) { found = i; break; }
+        if (found < 0 && g_equipN < GRAFT_EQUIP_MAX) found = g_equipN++;
+        if (found >= 0)
+        {
+            EquipGraftRule &r = g_equipRules[found];
+            memset(&r, 0, sizeof(r));
+            snprintf(r.targetId, sizeof(r.targetId), "%s", targetId);
+            snprintf(r.equipId, sizeof(r.equipId), "%s", equipId);
+            r.equipLv = (equipLv >= 1 && equipLv <= 3) ? equipLv : 3;
+            if (ownerId && ownerId[0]) snprintf(r.ownerId, sizeof(r.ownerId), "%s", ownerId);
+            else LookupEquipInfo(equipId, nullptr, 0, nullptr, 0, r.ownerId, sizeof(r.ownerId));
+            InterlockedExchange(&g_equipOn, 1);
+        }
+    }
+    GrSaveEquipIniLocked();
     GrUnlock();
     return ArkWebGraftStateJson(out, cap);
 }

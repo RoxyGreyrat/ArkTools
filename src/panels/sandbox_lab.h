@@ -20,4 +20,5 @@ int ArkWebSbDuelTeam(uint32_t uid, int team, char *out, int cap);
 int ArkWebSbDuelAction(const char *action, char *out, int cap);
 int ArkWebSbDuelStats(uint32_t uid, double hp, double atk, double def, double res, int reset, char *out, int cap);
 int ArkWebSbDeployChar(const char *charId, int phase, int level, int pot, int skill, int skillLvl,
-                       int row, int col, int dir, int team, char *out, int cap);
+                       int row, int col, int dir, int team, const char *skinId,
+                       const char *equipId, int equipLv, char *out, int cap);

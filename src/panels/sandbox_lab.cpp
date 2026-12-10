@@ -434,6 +434,7 @@ static MethodInfo *g_mCharRemoteTrig      = nullptr;
 static MethodInfo *g_mCharFetchHost       = nullptr;
 static MethodInfo *g_mSkillIsOpTrig       = nullptr;
 static MethodInfo *g_mSkillIsAffect       = nullptr;
+static MethodInfo *g_mSkillDataSpCost     = nullptr;
 static MethodInfo *g_mBcCreateRuntimeInst = nullptr;
 static MethodInfo *g_mBcGetDeck           = nullptr;
 static MethodInfo *g_mCharDbTryGet        = nullptr;
@@ -4359,13 +4360,20 @@ static bool TryTriggerUnitSkill(void *u, int pSide, char *outReason, int cap)
         }
     }
     int costMinSp = 0;
+    int skillSpCost = 0;
     unsigned char castNoSp = 0;
     if (SObjReadable(sk))
     {
-        costMinSp = *(const int *)((const char *)sk + 0x9C);          // BasicSkill.m_costMinSp（单层充能耗技）
+        costMinSp = *(const int *)((const char *)sk + 0x9C);          // BasicSkill.m_costMinSp（可变技力提前释放门槛，普通充能技为 0）
         castNoSp  = *(const unsigned char *)((const char *)sk + 0xA0); // BasicSkill.m_castWithNoSp
+        void *skData = *(void **)((const char *)sk + 0xB0);           // BasicSkill.m_data (SkillData)
+        if (SObjReadable(skData) && g_mSkillDataSpCost)
+        {
+            if (Il2CppObject *cr = ir::Invoke(g_mSkillDataSpCost, skData, nullptr))
+                skillSpCost = ir::UnboxInt(cr);
+        }
     }
-    const int needSp = (costMinSp > 0) ? costMinSp : maxSp;
+    const int needSp = (costMinSp > 0) ? costMinSp : ((skillSpCost > 0) ? skillSpCost : maxSp);
 
     double sp = 0.0;
     if (g_mGetSp)
@@ -5061,8 +5069,18 @@ static void MaintainDuelLoop()
 
             int maxSp = *(const int *)((const char *)u + g_offEntMaxSp);
             int costMinSp = SObjReadable(sk) ? *(const int *)((const char *)sk + 0x9C) : 0;
+            int skillSpCost = 0;
+            if (SObjReadable(sk) && g_mSkillDataSpCost)
+            {
+                void *skData = *(void **)((const char *)sk + 0xB0); // BasicSkill.m_data (SkillData)
+                if (SObjReadable(skData))
+                {
+                    if (Il2CppObject *cr = ir::Invoke(g_mSkillDataSpCost, skData, nullptr))
+                        skillSpCost = ir::UnboxInt(cr);
+                }
+            }
             unsigned char castNoSp = SObjReadable(sk) ? *(const unsigned char *)((const char *)sk + 0xA0) : 0;
-            int needSp = (costMinSp > 0) ? costMinSp : maxSp;
+            int needSp = (costMinSp > 0) ? costMinSp : ((skillSpCost > 0) ? skillSpCost : maxSp);
             if (!castNoSp && needSp > 0)
             {
                 if (!g_mGetSp) continue;
@@ -6290,6 +6308,9 @@ void ArkSandboxReady()
         g_mSkillIsOpTrig = SFindMethod(kBasicSkill, "IsOpTriggerable", 1);
         g_mSkillIsAffect = SFindMethod(kBasicSkill, "get_isAffecting", 0);
     }
+    Il2CppClass *kSkillData = SFindClass("Torappu.SkillData", "Torappu", "SkillData");
+    if (kSkillData)
+        g_mSkillDataSpCost = SFindMethod(kSkillData, "get_spCost", 0);
     if (g_kEnemy)
     {
         g_offEnemyData         = SFieldOff(g_kEnemy, "<data>k__BackingField", 0x568);

@@ -118,6 +118,7 @@ static MethodInfo *g_mCharOpTrigSkill = nullptr;
 static MethodInfo *g_mCharRemoteTrig = nullptr;
 static MethodInfo *g_mSkillIsOpTrig = nullptr;
 static MethodInfo *g_mSkillIsAffect = nullptr;
+static MethodInfo *g_mSkillDataSpCost = nullptr;
 static uint32_t    g_autoSkCdUid[64] = { 0 };
 static DWORD       g_autoSkCdTick[64] = { 0 };
 static int         g_autoSkCdCur = 0;
@@ -1563,13 +1564,20 @@ static void AutoCastSkillsTick()
             }
         }
         int costMinSp = 0;
+        int skillSpCost = 0;
         unsigned char castNoSp = 0;
         if (Plausible(sk))
         {
             BtMemReadable((const char *)sk + 0x9C, &costMinSp, sizeof(costMinSp)); // BasicSkill.m_costMinSp
             BtMemReadable((const char *)sk + 0xA0, &castNoSp, sizeof(castNoSp));   // BasicSkill.m_castWithNoSp
+            void *skData = nullptr;
+            if (g_mSkillDataSpCost && BtMemReadable((const char *)sk + 0xB0, &skData, sizeof(skData)) && Plausible(skData))
+            {
+                if (Il2CppObject *cr = ir::Invoke(g_mSkillDataSpCost, skData, nullptr))
+                    skillSpCost = ir::UnboxInt(cr);
+            }
         }
-        const int needSp = (costMinSp > 0) ? costMinSp : maxSp;
+        const int needSp = (costMinSp > 0) ? costMinSp : ((skillSpCost > 0) ? skillSpCost : maxSp);
 
         double sp = 0.0;
         Il2CppObject *spr = ir::Invoke(g_mGetSp, u, nullptr);
@@ -2211,6 +2219,8 @@ void ArkBattleReady()
         g_mSkillIsOpTrig = ir::ClassMethod(g_skillCls, "IsOpTriggerable", 1);
         g_mSkillIsAffect = ir::ClassMethod(g_skillCls, "get_isAffecting", 0);
     }
+    if (Il2CppClass *kSd = FindClassEx("Torappu.SkillData", "Torappu", "SkillData"))
+        g_mSkillDataSpCost = ir::ClassMethod(kSd, "get_spCost", 0);
     Log("[bt] 自动开技句柄 um=%p hasSk=%p inSk=%p getSk=%p opTrig=%p remTrig=%p isOpTrig=%p",
         (void *)g_mBcGetUnitMgr, (void *)g_mCharHasSkill, (void *)g_mCharIsInSkill,
         (void *)g_mCharGetSkill, (void *)g_mCharOpTrigSkill, (void *)g_mCharRemoteTrig, (void *)g_mSkillIsOpTrig);

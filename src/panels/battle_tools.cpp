@@ -19,6 +19,7 @@
 #include "core/gcobj.h"
 #include "mod_config.h"
 #include "panels/battle_tools.h"
+#include "panels/sandbox_lab.h"
 
 /*@NSALIAS@*/namespace ir = il2cpp::runtime;
 
@@ -1008,22 +1009,40 @@ static void DetourBcSetTs(void *self, float v)
     orig(self, v);
 }
 
+// 斗蛐蛐模式下对召唤物卡（Deck.TokenCard / BattleCharacterData.isToken != 0）屏蔽「无再部署时间」与「无限卡牌」，
+// 保持召唤物原版冷却与次数（如新约能天使 S3 投递坐标 70s、凯尔希 Mon3tr 25s 等），
+// 防止开着无再部署方便撤退重摆干员时，把自动召唤物变成 0s CD 无限刷！
+static bool IsDuelTokenCard(void *card)
+{
+    if (!ArkSandboxIsDuelActive() || !Plausible(card)) return false;
+    void *data = nullptr;
+    if (!BtMemReadable((const char *)card + 0x20, &data, sizeof(data)) || !Plausible(data))
+        return false;
+    unsigned char isTok = 0;
+    if (!BtMemReadable((const char *)data + 0x90, &isTok, sizeof(isTok)))
+        return false;
+    return isTok != 0;
+}
+
 // 无限卡牌（真·不删除） & 无再部署时间（拦截 RESPAWNING=3 -> READY=1）
 static void DetourCardSetState(void *self, int v)
 {
     typedef void (*Fn)(void *, int);
     Fn orig = (Fn)g_origCardSetState;
     if (!orig) return;
-    if (g_infCard && Plausible(self) && (v == 2 || v == 3))
+    if (!IsDuelTokenCard(self))
     {
-        int curSt = 0;
-        if (BtMemReadable((const char *)self + 0x1C0, &curSt, sizeof(curSt)) && curSt == 1)
+        if (g_infCard && Plausible(self) && (v == 2 || v == 3))
         {
-            InterlockedIncrement(&g_cardHold);
-            return;
+            int curSt = 0;
+            if (BtMemReadable((const char *)self + 0x1C0, &curSt, sizeof(curSt)) && curSt == 1)
+            {
+                InterlockedIncrement(&g_cardHold);
+                return;
+            }
         }
+        if (g_noRedeploy && v == 3) v = 1;
     }
-    if (g_noRedeploy && v == 3) v = 1;
     orig(self, v);
 }
 
@@ -1070,7 +1089,7 @@ static bool DetourCardReady(void *self)
 {
     typedef bool (*Fn)(void *);
     Fn orig = (Fn)g_origCardReady;
-    if (g_noRedeploy && Plausible(self))
+    if (g_noRedeploy && Plausible(self) && !IsDuelTokenCard(self))
     {
         int st = 0;
         if (BtMemReadable((const char *)self + 0x1C0, &st, sizeof(st)) && st == 3)
@@ -1092,13 +1111,13 @@ static int DetourDeployCost(void *costSource, int side, int pendingCost, bool wi
     return r;
 }
 
-// 手牌剩余数：读时直接给 1，卡不会因为“剩余 0”而变灰（跳过 NONE=0 的技能专属隐藏召唤物卡）
+// 手牌剩余数：读时直接给 1，卡不会因为“剩余 0”而变灰（跳过 NONE=0 的技能专属隐藏召唤物卡，斗蛐蛐下跳过召唤物）
 static int DetourRemainCnt(void *self)
 {
     typedef int (*Fn)(void *);
     Fn orig = (Fn)g_origRemainCnt;
     int v = orig ? orig(self) : 0;
-    if (g_infCard && v < 1 && Plausible(self))
+    if (g_infCard && v < 1 && Plausible(self) && !IsDuelTokenCard(self))
     {
         int st = 0;
         if (BtMemReadable((const char *)self + 0x1C0, &st, sizeof(st)) && st != 0)
@@ -1113,7 +1132,7 @@ static long long DetourRespawnTime(void *self)
     typedef long long (*Fn)(void *);
     Fn orig = (Fn)g_origRespawnTime;
     long long v = orig ? orig(self) : 0;
-    if (g_noRedeploy) return 0;
+    if (g_noRedeploy && !IsDuelTokenCard(self)) return 0;
     return v;
 }
 
@@ -1122,7 +1141,7 @@ static bool DetourReadyNoCost(void *self)
 {
     typedef bool (*Fn)(void *);
     Fn orig = (Fn)g_origReadyNoCost;
-    if (g_noRedeploy && Plausible(self))
+    if (g_noRedeploy && Plausible(self) && !IsDuelTokenCard(self))
     {
         int st = 0;
         if (BtMemReadable((const char *)self + 0x1C0, &st, sizeof(st)) && st == 3)
@@ -1137,7 +1156,7 @@ static bool DetourRespawnValid(void *self)
 {
     typedef bool (*Fn)(void *);
     Fn orig = (Fn)g_origRespawnValid;
-    if (g_noRedeploy) return true;
+    if (g_noRedeploy && !IsDuelTokenCard(self)) return true;
     return orig ? orig(self) : false;
 }
 
@@ -1147,7 +1166,7 @@ static long long DetourRespawnProgress(void *self)
     typedef long long (*Fn)(void *);
     Fn orig = (Fn)g_origRespawnProgress;
     const long long v = orig ? orig(self) : 0;
-    if (g_noRedeploy) return (long long)FP_ONE;
+    if (g_noRedeploy && !IsDuelTokenCard(self)) return (long long)FP_ONE;
     return v;
 }
 
@@ -1423,9 +1442,10 @@ void RefillCards()
     for (int i = 0; i < cnt; ++i)
     {
         void *card = items[i];
-        if (!Plausible(card)) continue;
+        if (!Plausible(card) || IsDuelTokenCard(card)) continue;
         const int remain = *(int *)((const char *)card + 0x18);
         const int state = *(int *)((const char *)card + 0x1C0);
+        if (state == 0) continue; // 跳过 NONE=0 的技能专属隐藏召唤物卡
         if (remain < 99) { const int r = 99; memcpy((char *)card + 0x18, &r, 4); ++n; }
         if (state != 1) { const int s = 1; memcpy((char *)card + 0x1C0, &s, 4); ++n; }
     }
@@ -1453,7 +1473,7 @@ static void FlushRespawningCards()
     for (int i = 0; i < cnt; ++i)
     {
         void *card = items[i];
-        if (!Plausible(card)) continue;
+        if (!Plausible(card) || IsDuelTokenCard(card)) continue;
         int st = 0;
         if (BtMemReadable((const char *)card + 0x1C0, &st, sizeof(st)) && st == 3)
         {

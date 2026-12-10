@@ -5,6 +5,7 @@
 void ArkSandboxReady();
 void ArkSandboxPump();
 void ArkSandboxTick();
+bool ArkSandboxIsDuelActive();
 
 int ArkWebSbStateJson(int includeTiles, char *out, int cap);
 int ArkWebSbTime(int freeze, int stepFrames, float speed, int speedOn, char *out, int cap);

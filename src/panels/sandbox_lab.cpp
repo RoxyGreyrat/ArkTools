@@ -6936,3 +6936,8 @@ int ArkWebSbCastSkill(uint32_t uid, const char *uidsCsv, const char *action, cha
         SetSbMsg("开技指令已排队，将在下一战斗帧执行（若已暂停请先取消暂停）");
     return ArkWebSbStateJson(0, out, cap);
 }
+
+bool ArkSandboxIsDuelActive()
+{
+    return (g_duelOn != 0 || g_duelEntryN > 0);
+}

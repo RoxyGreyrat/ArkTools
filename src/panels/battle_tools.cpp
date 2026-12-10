@@ -116,6 +116,7 @@ static MethodInfo *g_mCharGetSkill = nullptr;
 static MethodInfo *g_mCharOpTrigSkill = nullptr;
 static MethodInfo *g_mCharRemoteTrig = nullptr;
 static MethodInfo *g_mSkillIsOpTrig = nullptr;
+static MethodInfo *g_mSkillIsAffect = nullptr;
 static uint32_t    g_autoSkCdUid[64] = { 0 };
 static DWORD       g_autoSkCdTick[64] = { 0 };
 static int         g_autoSkCdCur = 0;
@@ -1530,6 +1531,17 @@ static void AutoCastSkillsTick()
             BtMemReadable((const char *)u + g_offEntMaxSp, &maxSp, sizeof(maxSp));
 
         void *sk = g_mCharGetSkill ? ir::Invoke(g_mCharGetSkill, u, nullptr) : nullptr;
+        if (Plausible(sk))
+        {
+            unsigned char waitEnd = 0;
+            BtMemReadable((const char *)sk + 0x98, &waitEnd, sizeof(waitEnd)); // BasicSkill.m_waitForSkillEnd
+            if (waitEnd != 0) continue;
+            if (g_mSkillIsAffect)
+            {
+                Il2CppObject *aff = ir::Invoke(g_mSkillIsAffect, sk, nullptr);
+                if (aff && UnboxBool(aff)) continue; // 弹药/状态/可随时关闭类技能正在生效，绝不误关
+            }
+        }
         int costMinSp = 0;
         unsigned char castNoSp = 0;
         if (Plausible(sk))
@@ -1546,18 +1558,15 @@ static void AutoCastSkillsTick()
             const long long *vp = (const long long *)ir::Api().il2cpp_object_unbox(spr);
             if (vp) sp = (double)(*vp) / FP_ONE;
         }
+        // 按单次释放耗技 m_costMinSp 校验（充能技能存满1层即可放，同时防止可随时停止技能在技力归零后被 IsSuspendable 误关）
+        if (!castNoSp && needSp > 0 && sp < (double)needSp - 0.05) continue;
 
-        // 优先走原生 BasicSkill.IsOpTriggerable：原生已按单次耗技 m_costMinSp 判定充能技能（存满1层即可放）及零耗技能
         if (Plausible(sk) && g_mSkillIsOpTrig)
         {
             int opSide = pSide;
             void *oa[1] = { &opSide };
             Il2CppObject *ok = ir::Invoke(g_mSkillIsOpTrig, sk, oa);
             if (!ok || !UnboxBool(ok)) continue;
-        }
-        else if (!castNoSp && needSp > 0 && sp < (double)needSp - 0.05)
-        {
-            continue;
         }
 
         uint32_t uid = 0;
@@ -2178,7 +2187,10 @@ void ArkBattleReady()
         g_mCharRemoteTrig  = ir::ClassMethod(g_chCls, "RemoteTrigSkill", 0);
     }
     if (g_skillCls)
+    {
         g_mSkillIsOpTrig = ir::ClassMethod(g_skillCls, "IsOpTriggerable", 1);
+        g_mSkillIsAffect = ir::ClassMethod(g_skillCls, "get_isAffecting", 0);
+    }
     Log("[bt] 自动开技句柄 um=%p hasSk=%p inSk=%p getSk=%p opTrig=%p remTrig=%p isOpTrig=%p",
         (void *)g_mBcGetUnitMgr, (void *)g_mCharHasSkill, (void *)g_mCharIsInSkill,
         (void *)g_mCharGetSkill, (void *)g_mCharOpTrigSkill, (void *)g_mCharRemoteTrig, (void *)g_mSkillIsOpTrig);

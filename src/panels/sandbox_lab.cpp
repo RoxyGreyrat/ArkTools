@@ -433,6 +433,7 @@ static MethodInfo *g_mCharOpTrigSkill     = nullptr;
 static MethodInfo *g_mCharRemoteTrig      = nullptr;
 static MethodInfo *g_mCharFetchHost       = nullptr;
 static MethodInfo *g_mSkillIsOpTrig       = nullptr;
+static MethodInfo *g_mSkillIsAffect       = nullptr;
 static MethodInfo *g_mBcCreateRuntimeInst = nullptr;
 static MethodInfo *g_mBcGetDeck           = nullptr;
 static MethodInfo *g_mCharDbTryGet        = nullptr;
@@ -4348,6 +4349,15 @@ static bool TryTriggerUnitSkill(void *u, int pSide, char *outReason, int cap)
     }
     int maxSp = *(const int *)((const char *)u + g_offEntMaxSp);
     void *sk = g_mCharGetSkill ? ir::Invoke(g_mCharGetSkill, u, nullptr) : nullptr;
+    if (SObjReadable(sk))
+    {
+        if (*(const unsigned char *)((const char *)sk + 0x98) != 0 ||
+            (g_mSkillIsAffect && UnboxBoolVal(ir::Invoke(g_mSkillIsAffect, sk, nullptr))))
+        {
+            if (outReason) snprintf(outReason, cap, "技能正在生效中");
+            return false;
+        }
+    }
     int costMinSp = 0;
     unsigned char castNoSp = 0;
     if (SObjReadable(sk))
@@ -4367,26 +4377,20 @@ static bool TryTriggerUnitSkill(void *u, int pSide, char *outReason, int cap)
             if (vp) sp = (double)(*vp) / SB_FP_ONE;
         }
     }
+    if (!castNoSp && needSp > 0 && sp < (double)needSp - 0.05)
+    {
+        if (outReason) snprintf(outReason, cap, "技力未满 (%.0f/%d)", sp, needSp);
+        return false;
+    }
     if (SObjReadable(sk) && g_mSkillIsOpTrig)
     {
         int opSide = pSide;
         void *oa[1] = { &opSide };
         if (!UnboxBoolVal(ir::Invoke(g_mSkillIsOpTrig, sk, oa)))
         {
-            if (outReason)
-            {
-                if (!castNoSp && needSp > 0 && sp < (double)needSp - 0.05)
-                    snprintf(outReason, cap, "技力未满 (%.0f/%d)", sp, needSp);
-                else
-                    snprintf(outReason, cap, "当前不满足开技条件（非手动技或条件未达）");
-            }
+            if (outReason) snprintf(outReason, cap, "当前不满足开技条件（非手动技或条件未达）");
             return false;
         }
-    }
-    else if (!castNoSp && needSp > 0 && sp < (double)needSp - 0.05)
-    {
-        if (outReason) snprintf(outReason, cap, "技力未满 (%.0f/%d)", sp, needSp);
-        return false;
     }
     bool triggered = false;
     if (g_mCharOpTrigSkill)
@@ -5049,30 +5053,33 @@ static void MaintainDuelLoop()
             if (g_mCharIsInSkill && UnboxBoolVal(ir::Invoke(g_mCharIsInSkill, u, nullptr))) continue;
 
             void *sk = g_mCharGetSkill ? ir::Invoke(g_mCharGetSkill, u, nullptr) : nullptr;
+            if (SObjReadable(sk))
+            {
+                if (*(const unsigned char *)((const char *)sk + 0x98) != 0) continue; // BasicSkill.m_waitForSkillEnd
+                if (g_mSkillIsAffect && UnboxBoolVal(ir::Invoke(g_mSkillIsAffect, sk, nullptr))) continue; // 弹药/可随时关闭技能生效中，绝不误关
+            }
+
+            int maxSp = *(const int *)((const char *)u + g_offEntMaxSp);
+            int costMinSp = SObjReadable(sk) ? *(const int *)((const char *)sk + 0x9C) : 0;
+            unsigned char castNoSp = SObjReadable(sk) ? *(const unsigned char *)((const char *)sk + 0xA0) : 0;
+            int needSp = (costMinSp > 0) ? costMinSp : maxSp;
+            if (!castNoSp && needSp > 0)
+            {
+                if (!g_mGetSp) continue;
+                double sp = 0.0;
+                Il2CppObject *spr = ir::Invoke(g_mGetSp, u, nullptr);
+                if (spr && ir::Api().il2cpp_object_unbox)
+                {
+                    const int64_t *vp = (const int64_t *)ir::Api().il2cpp_object_unbox(spr);
+                    if (vp) sp = (double)(*vp) / SB_FP_ONE;
+                }
+                if (sp < (double)needSp - 0.05) continue;
+            }
             if (SObjReadable(sk) && g_mSkillIsOpTrig)
             {
                 int opSide = pSide;
                 void *oa[1] = { &opSide };
                 if (!UnboxBoolVal(ir::Invoke(g_mSkillIsOpTrig, sk, oa))) continue;
-            }
-            else
-            {
-                int maxSp = *(const int *)((const char *)u + g_offEntMaxSp);
-                int costMinSp = SObjReadable(sk) ? *(const int *)((const char *)sk + 0x9C) : 0;
-                unsigned char castNoSp = SObjReadable(sk) ? *(const unsigned char *)((const char *)sk + 0xA0) : 0;
-                int needSp = (costMinSp > 0) ? costMinSp : maxSp;
-                if (!castNoSp && needSp > 0)
-                {
-                    if (!g_mGetSp) continue;
-                    double sp = 0.0;
-                    Il2CppObject *spr = ir::Invoke(g_mGetSp, u, nullptr);
-                    if (spr && ir::Api().il2cpp_object_unbox)
-                    {
-                        const int64_t *vp = (const int64_t *)ir::Api().il2cpp_object_unbox(spr);
-                        if (vp) sp = (double)(*vp) / SB_FP_ONE;
-                    }
-                    if (sp < (double)needSp - 0.05) continue;
-                }
             }
 
             uint32_t uid = EntityUid(u);
@@ -6308,7 +6315,10 @@ void ArkSandboxReady()
     }
     Il2CppClass *kBasicSkill = SFindClass("Torappu.Battle.BasicSkill", "Torappu.Battle", "BasicSkill");
     if (kBasicSkill)
+    {
         g_mSkillIsOpTrig = SFindMethod(kBasicSkill, "IsOpTriggerable", 1);
+        g_mSkillIsAffect = SFindMethod(kBasicSkill, "get_isAffecting", 0);
+    }
     if (g_kEnemy)
     {
         g_offEnemyData         = SFieldOff(g_kEnemy, "<data>k__BackingField", 0x568);

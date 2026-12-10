@@ -8667,6 +8667,20 @@ static bool FindCrossOpEquipOwnerInBcd(void *bcd, const char *charId, char *outO
     Il2CppApi &api = ir::Api();
     if (!api.il2cpp_class_get_field_from_name || !api.il2cpp_field_get_offset) return false;
 
+    // 召唤物（isToken != 0）会继承宿主的 uniEquipQueries，应拿宿主 tokenOrHostKey (+0x98) 与模组原属干员比对，
+    // 防止把原配模组作用于自家召唤物（如维什戴尔魂灵之影、莫菲丝卡尔顿）误判为跨干员模组！
+    const char *effSelfId = charId;
+    char hostBuf[48] = { 0 };
+    if (*(const unsigned char *)((const char *)bcd + 0x90) != 0)
+    {
+        Il2CppString *hk = *(Il2CppString **)((const char *)bcd + 0x98);
+        if (AcObjReadable(hk))
+        {
+            CsToUtf8(hk, hostBuf, sizeof(hostBuf));
+            if (hostBuf[0]) effSelfId = hostBuf;
+        }
+    }
+
     void *qList = *(void **)((const char *)bcd + 0x128);
     if (!AcObjReadable(qList)) return false;
     FieldInfo *qFi = api.il2cpp_class_get_field_from_name(*(Il2CppClass **)qList, "_items");
@@ -8686,7 +8700,7 @@ static bool FindCrossOpEquipOwnerInBcd(void *bcd, const char *charId, char *outO
         CsToUtf8(ek, eid, sizeof(eid));
         if (!eid[0]) continue;
         char own[48] = { 0 };
-        if (ArkGraftLookupEquipOwner(eid, own, sizeof(own)) && own[0] && strcmp(own, charId) != 0)
+        if (ArkGraftLookupEquipOwner(eid, own, sizeof(own)) && own[0] && strcmp(own, effSelfId) != 0)
         {
             if (outOwner && cap > 0) snprintf(outOwner, (size_t)cap, "%s", own);
             return true;

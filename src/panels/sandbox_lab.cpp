@@ -5548,8 +5548,9 @@ static void ExecuteDeployCharReqOnGameThread(const SbDeployCharReq &req)
     }
 
     // 扫描 CharacterData.displayTokenDict (+0xF0)：
-    // 1) 为拥有多个/技能专属召唤物（如白铁/令/缪尔赛思等）的干员预加载全部伴生召唤物预制体
-    // 2) 若主 tokBcd 为空但 displayTokenDict 非空，兜底构造并双向绑定
+    // 仅用于资源预加载兜底（如凛御银灰等多形态召唤物），绝不可在 ConvertToTokenDataOrNull 返回空时
+    // 强行构造 tokBcd 绑定到宿主或注册 TokenCard（否则携带无召唤物技能的新约能天使 S2、凯尔希·思衡托 S2 等
+    // 会错误带上其他技能的专属召唤物，导致一部署就残留战术锚点印记或自动放出 3 技能召唤物！）
     char dispTokKeys[8][64];
     int dispTokN = 0;
     {
@@ -5580,36 +5581,6 @@ static void ExecuteDeployCharReqOnGameThread(const SbDeployCharReq &req)
                     bool dup = false;
                     for (int j = 0; j < dispTokN; ++j) if (!strcmp(dispTokKeys[j], kb)) { dup = true; break; }
                     if (!dup) snprintf(dispTokKeys[dispTokN++], 64, "%s", kb);
-                }
-            }
-        }
-        if (SObjReadable(bcd) && !SObjReadable(tokBcd) && dispTokN > 0 && g_mBdcConvInternal)
-        {
-            const uint32_t hostUid = *(const uint32_t *)((const char *)bcd + 0x6C);
-            Il2CppString *tks = SNewStr(dispTokKeys[0]);
-            if (tks && hostUid)
-            {
-                bool bTrue = true, bFalse2 = false;
-                void *ca8[8] = { tks, adv, &bTrue, &bFalse2, nullptr, &bTrue, &pSide, SObjReadable(levelData) ? levelData : nullptr };
-                Il2CppObject *tb = ir::Invoke(g_mBdcConvInternal, nullptr, ca8);
-                if (SObjReadable(tb))
-                {
-                    *(unsigned char *)((char *)tb + 0x90) = 1;
-                    Il2CppString *hk = *(Il2CppString **)((const char *)bcd + 0x10);
-                    *(void **)((char *)tb + 0x98) = (void *)hk;
-                    *(uint32_t *)((char *)tb + 0xA0) = hostUid;
-                    const uint32_t tUid = *(const uint32_t *)((const char *)tb + 0x6C);
-                    if (tUid)
-                    {
-                        Il2CppString *tk2 = *(Il2CppString **)((const char *)tb + 0x10);
-                        *(void **)((char *)bcd + 0x98) = (void *)tk2;
-                        *(uint32_t *)((char *)bcd + 0xA0) = tUid;
-                    }
-                    tokBcd = tb;
-                    g_pendCharTokBcd = tb;
-                    g_pendCharTokBcdPin = ArkGcPin(tb);
-                    Log("[sb] displayTokenDict 兜底召唤物绑定 char=%s tok=%s hostUid=%u <-> tokUid=%u",
-                        req.charId, dispTokKeys[0], hostUid, tUid);
                 }
             }
         }

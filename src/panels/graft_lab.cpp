@@ -918,8 +918,7 @@ static bool ApplySkillGraftToSingleBcd(void *bcd, const SkillGraftRule *rules, i
                     Il2CppString *hk = *(Il2CppString **)((const char *)bcd + 0x10);
                     memcpy((char *)tb + 0x98, &hk, sizeof(void *));
                     memcpy((char *)tb + 0xA0, &huid, 4);
-                    int initCnt = 5;
-                    memcpy((char *)tb + 0xA4, &initCnt, 4);
+                    // 保留 _ConvertInternal 写入的原生 tokenInitialCnt (+0xA4)，绝不给技能专属召唤物伪造初始手牌数
                     if (outTokBcd) *outTokBcd = tb;
 
                     uint32_t tokUid = *(const uint32_t *)((const char *)tb + 0x6C);

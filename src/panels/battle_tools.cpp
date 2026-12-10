@@ -1013,7 +1013,15 @@ static void DetourCardSetState(void *self, int v)
     typedef void (*Fn)(void *, int);
     Fn orig = (Fn)g_origCardSetState;
     if (!orig) return;
-    if (g_infCard && v != 1) { InterlockedIncrement(&g_cardHold); return; }
+    if (g_infCard && Plausible(self) && (v == 2 || v == 3))
+    {
+        int curSt = 0;
+        if (BtMemReadable((const char *)self + 0x1C0, &curSt, sizeof(curSt)) && curSt == 1)
+        {
+            InterlockedIncrement(&g_cardHold);
+            return;
+        }
+    }
     if (g_noRedeploy && v == 3) v = 1;
     orig(self, v);
 }
@@ -1083,13 +1091,18 @@ static int DetourDeployCost(void *costSource, int side, int pendingCost, bool wi
     return r;
 }
 
-// 手牌剩余数：读时直接给 1，卡不会因为“剩余 0”而变灰
+// 手牌剩余数：读时直接给 1，卡不会因为“剩余 0”而变灰（跳过 NONE=0 的技能专属隐藏召唤物卡）
 static int DetourRemainCnt(void *self)
 {
     typedef int (*Fn)(void *);
     Fn orig = (Fn)g_origRemainCnt;
     int v = orig ? orig(self) : 0;
-    if (g_infCard && v < 1) v = 1;
+    if (g_infCard && v < 1 && Plausible(self))
+    {
+        int st = 0;
+        if (BtMemReadable((const char *)self + 0x1C0, &st, sizeof(st)) && st != 0)
+            v = 1;
+    }
     return v;
 }
 

@@ -446,7 +446,9 @@ static MethodInfo *g_mCharCardCtor        = nullptr;
 static MethodInfo *g_mTokCardCtor         = nullptr;
 static MethodInfo *g_mCharCardInit        = nullptr;
 static MethodInfo *g_mTokCardInit         = nullptr;
+static MethodInfo *g_mTokOnHostSpawned    = nullptr;
 static MethodInfo *g_mDeckSpawnCard       = nullptr;
+static MethodInfo *g_mDeckPostMods        = nullptr;
 static MethodInfo *g_mCharResPath         = nullptr;
 static MethodInfo *g_mTokResPath          = nullptr;
 static MethodInfo *g_mEquipResPath        = nullptr;
@@ -471,6 +473,8 @@ static MethodInfo *g_mCardIsHidden       = nullptr;
 static MethodInfo *g_mTokIsHiddenByState = nullptr;
 static MethodInfo *g_mCardIsShowInList   = nullptr;
 static MethodInfo *g_mCardIsShow         = nullptr;
+static MethodInfo *g_mCardIsInHand       = nullptr;
+static MethodInfo *g_mCardIsAvailable    = nullptr;
 static MethodInfo *g_mCardCheckBuildable = nullptr;
 static MethodInfo *g_mGenWaitRoute      = nullptr;
 static MethodInfo *g_mGenTraceRoute     = nullptr;
@@ -4293,11 +4297,15 @@ static void AutoDeployDuelTokens(void *bc, int pSide, void **chars, int cn, int 
         if (*(const unsigned char *)((const char *)tokCard + 0x131) != 0) continue; // m_isExcludedFromBattle
         if (*(const unsigned char *)((const char *)tokCard + 0x1FE) != 0) continue; // m_notShowInDeck
         if (*(const unsigned char *)((const char *)tokCard + 0x200) != 0) continue; // m_isRallyPoint
+        if (*(const unsigned char *)((const char *)tokCard + 0x1EC) == 0) continue; // m_hostIsAlive
+        if (*(const int *)((const char *)tokCard + 0x1C0) != 1) continue;           // 必须是 Card.State.READY(1)，排除技能专属/冷却/未就绪卡
         if (g_mTokNotShowInDeck && UnboxBoolVal(ir::Invoke(g_mTokNotShowInDeck, tokCard, nullptr))) continue;
         if (g_mCardIsHidden && UnboxBoolVal(ir::Invoke(g_mCardIsHidden, tokCard, nullptr))) continue;
         if (g_mTokIsHiddenByState && UnboxBoolVal(ir::Invoke(g_mTokIsHiddenByState, tokCard, nullptr))) continue;
         if (g_mCardIsShowInList && !UnboxBoolVal(ir::Invoke(g_mCardIsShowInList, tokCard, nullptr))) continue;
         if (g_mCardIsShow && !UnboxBoolVal(ir::Invoke(g_mCardIsShow, tokCard, nullptr))) continue;
+        if (g_mCardIsInHand && !UnboxBoolVal(ir::Invoke(g_mCardIsInHand, tokCard, nullptr))) continue;
+        if (g_mCardIsAvailable && !UnboxBoolVal(ir::Invoke(g_mCardIsAvailable, tokCard, nullptr))) continue;
 
         void *tokData = *(void **)((const char *)tokCard + 0x20); // Card.m_data
         if (!SObjReadable(tokData)) continue;
@@ -4367,6 +4375,8 @@ static void AutoDeployDuelTokens(void *bc, int pSide, void **chars, int cn, int 
         int bestR = 0, bestC = 0, bestNearR = 0, bestNearC = 0;
         unsigned char bTrue = 1, bFalse = 0;
 
+        int tokDeployPos = *(const int *)((const char *)tokData + 0x84); // BuildableType: 1=MELEE, 2=RANGED, 3=ALL
+
         for (int r = 0; r < h; ++r)
         {
             for (int c = 0; c < w; ++c)
@@ -4375,6 +4385,14 @@ static void AutoDeployDuelTokens(void *bc, int pSide, void **chars, int cn, int 
                 void *ta[2] = { &rr, &cc };
                 void *tile = ir::Invoke(g_mMapGetTile, map, ta);
                 if (!SObjReadable(tile)) continue;
+                // 防止「不限部署位置」开启时把自动召唤物叠到已占用格、坑洞或错误高低台
+                if (g_mTileGetChar && SObjReadable(ir::Invoke(g_mTileGetChar, tile, nullptr))) continue;
+                if (g_mTileGetBld && tokDeployPos > 0)
+                {
+                    Il2CppObject *rb = ir::Invoke(g_mTileGetBld, tile, nullptr);
+                    int bld = (rb && api.il2cpp_object_unbox) ? *(const int *)api.il2cpp_object_unbox(rb) : 0;
+                    if ((bld & tokDeployPos) == 0) continue;
+                }
 
                 void *ba[4] = { tile, &bTrue, &bTrue, &bFalse };
                 if (!UnboxBoolVal(ir::Invoke(mChk, tokCard, ba))) continue;
@@ -4633,9 +4651,9 @@ static void FinishDeployRuntimeChar()
             {
                 void *ca[2] = { g_pendCharBcd, deck };
                 ir::Invoke(g_mCharCardCtor, charCard, ca);
-                if (g_mCharCardInit && SObjReadable(deckMods))
+                if (g_mCharCardInit)
                 {
-                    void *ia[1] = { deckMods };
+                    void *ia[1] = { SObjReadable(deckMods) ? deckMods : nullptr };
                     ir::Invoke(g_mCharCardInit, charCard, ia);
                 }
                 // 控制台部署不占用编队部署上限（避免被关卡部署位卡住或挤占正常编队名额）
@@ -4652,18 +4670,19 @@ static void FinishDeployRuntimeChar()
                     }
                 }
 
+                Il2CppObject *regTokCards[8] = { nullptr };
+                int regTokCardN = 0;
                 auto registerTokBcdOnDeck = [&](void *tbObj) -> uint32_t {
                     if (!SObjReadable(tbObj) || !g_kDeckTokCard || !g_mTokCardCtor) return 0;
                     Il2CppObject *tokCard = api.il2cpp_object_new(g_kDeckTokCard);
                     if (!tokCard) return 0;
                     void *ta2[2] = { tbObj, deck };
                     ir::Invoke(g_mTokCardCtor, tokCard, ta2);
-                    if (g_mTokCardInit && SObjReadable(deckMods))
+                    if (g_mTokCardInit)
                     {
-                        void *ia[1] = { deckMods };
+                        void *ia[1] = { SObjReadable(deckMods) ? deckMods : nullptr };
                         ir::Invoke(g_mTokCardInit, tokCard, ia);
                     }
-                    *(unsigned char *)((char *)tokCard + 0x1EC) = 1; // m_hostIsAlive
                     uint32_t tUid = *(const uint32_t *)((const char *)tbObj + 0x6C);
                     if (tUid && SObjReadable(cardMap))
                     {
@@ -4675,6 +4694,7 @@ static void FinishDeployRuntimeChar()
                         MethodInfo *mSetTok = SFindMethod(*(Il2CppClass **)tokMap, "set_Item", 2);
                         if (mSetTok) { void *sa[2] = { &tUid, tokCard }; ir::Invoke(mSetTok, tokMap, sa); }
                     }
+                    if (regTokCardN < 8) regTokCards[regTokCardN++] = tokCard;
                     return tUid;
                 };
                 if (SObjReadable(g_pendCharTokBcd))
@@ -4684,6 +4704,17 @@ static void FinishDeployRuntimeChar()
                     uint32_t eu = registerTokBcdOnDeck(g_pendCharExtraTokBcds[eti]);
                     if (!tokUid && eu) tokUid = eu;
                 }
+                // 同步原生 Deck.PreprocessDeck：结算 charCard.Init 收集到的 DeckModifier 并清空列表
+                if (SObjReadable(deckMods) && *(const int *)((const char *)deckMods + 0x18) > 0)
+                {
+                    if (g_mDeckPostMods)
+                    {
+                        void *pa[1] = { deckMods };
+                        ir::Invoke(g_mDeckPostMods, deck, pa);
+                    }
+                    MethodInfo *mClr = SFindMethod(*(Il2CppClass **)deckMods, "Clear", 0);
+                    if (mClr) ir::Invoke(mClr, deckMods, nullptr);
+                }
 
                 // spawnManually=true（触发维什戴尔/缄默德克萨斯/麒麟夜刀等部署即触发天赋）
                 // freely=true（免扣费） + dontUpdateState=false（执行 Card.Draw 与 _TryGetToken -> TokenCard.OnHostSpawned）
@@ -4692,7 +4723,17 @@ static void FinishDeployRuntimeChar()
                     &bTrue, &bTrue, &bTrue, &bFalse, &bFalse
                 };
                 bool spOk = UnboxBoolVal(ir::Invoke(g_mDeckSpawnCard, deck, sa));
-                if (spOk && SObjReadable(ch)) usedDeckSpawn = true;
+                if (spOk && SObjReadable(ch))
+                {
+                    usedDeckSpawn = true;
+                    // 仅在宿主实际部署成功后，对伴生/缝合额外 TokenCard 补齐 OnHostSpawned（主 TokenCard 已由原生流程触发）
+                    for (int ri = 1; ri < regTokCardN; ++ri)
+                    {
+                        if (!SObjReadable(regTokCards[ri])) continue;
+                        if (g_mTokOnHostSpawned) ir::Invoke(g_mTokOnHostSpawned, regTokCards[ri], nullptr);
+                        else *(unsigned char *)((char *)regTokCards[ri] + 0x1EC) = 1;
+                    }
+                }
                 else
                 {
                     Log("[sb] Deck.SpawnCharacterOrToken 未生成 char=%s ok=%d ch=%p bcdUid=%u tokUid=%u，回退 CreateRuntimeInstance",
@@ -4942,8 +4983,8 @@ static void ExecuteDeployCharReqOnGameThread(const SbDeployCharReq &req)
                     *(void **)((char *)tokBcd + 0x98) = (void *)cidStr;        // tokenOrHostKey
                 if (*(const uint32_t *)((const char *)tokBcd + 0xA0) == 0)
                     *(uint32_t *)((char *)tokBcd + 0xA0) = hostUid;            // tokenOrHostUniqueId
-                if (*(const int *)((const char *)tokBcd + 0xA4) <= 0)
-                    *(int *)((char *)tokBcd + 0xA4) = 5;                       // tokenInitialCnt
+                // 保留 _ConvertToTokenData / _ConvertInternal 生成的原生 tokenInitialCnt (+0xA4)：
+                // 维什戴尔魂灵之影、莫菲丝卡尔顿等技能/天赋专属召唤物原生为 0，绝不可强改 >0 伪造手牌！
                 if (tokUidNew != 0)
                 {
                     if (!SObjReadable(*(Il2CppString **)((const char *)bcd + 0x98)))
@@ -5011,7 +5052,6 @@ static void ExecuteDeployCharReqOnGameThread(const SbDeployCharReq &req)
                     Il2CppString *hk = *(Il2CppString **)((const char *)bcd + 0x10);
                     *(void **)((char *)tb + 0x98) = (void *)hk;
                     *(uint32_t *)((char *)tb + 0xA0) = hostUid;
-                    if (*(const int *)((const char *)tb + 0xA4) <= 0) *(int *)((char *)tb + 0xA4) = 5;
                     const uint32_t tUid = *(const uint32_t *)((const char *)tb + 0x6C);
                     if (tUid)
                     {
@@ -5066,8 +5106,6 @@ static void ExecuteDeployCharReqOnGameThread(const SbDeployCharReq &req)
                 Il2CppString *hk = *(Il2CppString **)((const char *)bcd + 0x10);
                 memcpy((char *)tb + 0x98, &hk, sizeof(void *));
                 memcpy((char *)tb + 0xA0, &hostUid, 4);
-                int initCnt = 5;
-                memcpy((char *)tb + 0xA4, &initCnt, 4);
                 uint32_t tokUidNew = *(const uint32_t *)((const char *)tb + 0x6C);
                 if (*(const uint32_t *)((const char *)bcd + 0xA0) == 0 && tokUidNew != 0)
                 {
@@ -5833,6 +5871,7 @@ void ArkSandboxReady()
         g_offDeckTokMap    = SFieldOff(g_kDeck, "m_tokenMap", 0x48);
         g_offDeckModifiers = SFieldOff(g_kDeck, "m_deckModifiers", 0x68);
         g_mDeckSpawnCard   = SFindMethod(g_kDeck, "SpawnCharacterOrToken", 12);
+        g_mDeckPostMods    = SFindMethod(g_kDeck, "_PostProcessDeckModifiers", 1);
 
         Il2CppApi &api = ir::Api();
         const int totalCls = ArkReflectClassCount();
@@ -5856,6 +5895,7 @@ void ArkSandboxReady()
         {
             g_mTokCardCtor        = SFindMethod(g_kDeckTokCard, ".ctor", 2);
             g_mTokCardInit        = SFindMethod(g_kDeckTokCard, "Init", 1);
+            g_mTokOnHostSpawned   = SFindMethod(g_kDeckTokCard, "OnHostSpawned", 0);
             g_mTokReadyNoCost     = SFindMethod(g_kDeckTokCard, "get_readyToSpawnWithoutCheckCost", 0);
             g_mTokIsMaxDeployed   = SFindMethod(g_kDeckTokCard, "get_isMaxDeployed", 0);
             g_mTokNotShowInDeck   = SFindMethod(g_kDeckTokCard, "get_notShowInDeck", 0);
@@ -5863,6 +5903,8 @@ void ArkSandboxReady()
             g_mTokIsHiddenByState = SFindMethod(g_kDeckTokCard, "get_isHiddenByCardState", 0);
             g_mCardIsShowInList   = SFindMethod(g_kDeckTokCard, "get_isShowInCardList", 0);
             g_mCardIsShow         = SFindMethod(g_kDeckTokCard, "get_isShow", 0);
+            g_mCardIsInHand       = SFindMethod(g_kDeckTokCard, "get_isInHand", 0);
+            g_mCardIsAvailable    = SFindMethod(g_kDeckTokCard, "get_isAvailable", 0);
             g_mCardCheckBuildable = SFindMethod(g_kDeckTokCard, "CheckBuildable", 4);
         }
     }

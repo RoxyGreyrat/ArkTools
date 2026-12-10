@@ -155,7 +155,7 @@ ArkTools/
 - **沙盒功能精简、批量开技与控制台部署修复**：
   - 新增 **沙盘指定我方单位开技能**（`POST /api/sb/cast_skill`）：支持全部开技、全部自动、清空自动、复选框多选批量开技/自动托管，以及单单位精准开技/自动（带 `(row, col)` 区分同名干员）。
   - **彻底移除**沙盒「局内 Buff 与词条注入器 / 剥离敌人减伤」模块（同步清理前端 UI/JS、后端 `ArkWebSbBuff`/`ArkWebSbStrip`、`/api/sb/buff`、`/api/sb/strip` 与 `BattleFormula.CalculateDamage` 钩子，保留木桩锚定与斗蛐蛐备战所需的 `InjectCustomBuff`）。
-  - 修复 **控制台点格部署干员的潜在机制缺漏**（如维什戴尔部署无魂灵之影）：补齐 `bcd + 0xA0 / 0x98` 宿主-召唤物双向 UID 绑定、开启 `m_dontOccupyDeployCnt` 并传入 `spawnManually=true, dontUpdateState=false` 走通完整入场天赋与 `TokenCard.OnHostSpawned()`，并扫描 `CharacterData.displayTokenDict (+0xF0)` 补全辅助召唤物预加载。
+  - 修复 **控制台点格部署干员的潜在机制缺漏**（如维什戴尔部署无魂灵之影及斗蛐蛐下误在其他阵营周围持续补放技能召唤物）：补齐 `bcd + 0xA0 / 0x98` 宿主-召唤物双向 UID 绑定、保留 `_ConvertToTokenData`/`_ConvertInternal` 原生 `tokenInitialCnt (+0xA4)`（绝不给 `0` 初始手牌的技能/天赋专属召唤物伪造手牌数）、同步结算 `Deck._PostProcessDeckModifiers` 并由 `SpawnCharacterOrToken` 自然触发 `OnHostSpawned`，同时加固 `AutoDeployDuelTokens`（校验 `Card.State.READY`/`isInHand`/`isAvailable`/真实地块可部署性）与「无限卡牌」对 `NONE(0)` 隐藏召唤物卡的隔离。
 - **斗蛐蛐高阶机制修复（逻各斯 / 莫菲丝 / 光环与条件节点）**：
   - 修复 **逻各斯 3 技能拦截敌对阵营干员飞行物**：改由 `ProjectileValidator.VerifyTarget`（`0xAD7FD0`）与 `AdvancedProjectileSelector._ValidateProjectile`（`0xA830E0`）按发射源实时阵营精确判定，并通过 `EnsureDuelProjAdjustable` 对 `AUTOMATIC` 干员弹道补齐可调速/可消除标记。
   - 修复 **莫菲丝斗蛐蛐下召唤物及一格双卡尔顿堆叠失效**：

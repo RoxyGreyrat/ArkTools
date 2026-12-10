@@ -268,23 +268,6 @@ struct SbDummyReq
     char enemyKey[64];
 };
 
-struct SbBuffReq
-{
-    volatile LONG pending;
-    char target[32];     // "all_ally", "all_enemy", or uint32 uid string
-    char tag[24];        // invisible, camo, shelter, invincible, undead, immune, block, barrier, stun, freeze, bind, silence, truedmg, clear_custom
-    float val;
-    float dur;
-};
-
-struct SbStripReq
-{
-    volatile LONG pending;
-    char target[32];     // "all_enemy" or uint32 uid string
-    int  zeroDef;
-    int  persist;
-};
-
 struct SbDuelCfgReq
 {
     volatile LONG pending;
@@ -330,6 +313,19 @@ struct SbDeployCharReq
     int  skillLvl;
     int  row, col, dir, team;
 };
+
+struct SbCastSkillReq
+{
+    volatile LONG pending;
+    uint32_t uid;
+    uint32_t uids[64];
+    int      uidCount;
+    char action[24];     // "cast" | "cast_all" | "auto_on" | "auto_off" | "auto_toggle" | "auto_all_on" | "auto_clear"
+};
+
+static SbCastSkillReq g_castSkillReq = { 0 };
+static uint32_t       g_sbAutoSkillUids[64] = { 0 };
+static int            g_sbAutoSkillN = 0;
 
 static CRITICAL_SECTION g_sbCs;
 static volatile LONG    g_sbCsInit = 0;
@@ -409,14 +405,11 @@ static MethodInfo *g_mSetGridPos        = nullptr;
 static MethodInfo *g_mEnemyForcePos     = nullptr;
 static MethodInfo *g_mGetMaxHp          = nullptr;
 static MethodInfo *g_mGetSp             = nullptr;
-static MethodInfo *g_mSetEs             = nullptr;
 static MethodInfo *g_mEntitySetSp       = nullptr;
 static MethodInfo *g_mEntityEnsureMinSp = nullptr;
 static MethodInfo *g_mSuicide           = nullptr;
 static MethodInfo *g_mAddBuff           = nullptr;
 static MethodInfo *g_mRemoveBuff        = nullptr;
-static MethodInfo *g_mRmAbFlag          = nullptr;
-static MethodInfo *g_mRmAbCombo         = nullptr;
 static MethodInfo *g_mAttrGetVal        = nullptr;
 static MethodInfo *g_mAttrOverwriteRaw  = nullptr;
 static MethodInfo *g_mAttrGetFlag       = nullptr;
@@ -504,7 +497,6 @@ static MethodInfo *g_mCpDataCtor        = nullptr;
 // Hooks
 static void *g_origOnTick             = nullptr;
 static void *g_origApplyMod           = nullptr;
-static void *g_origCalcDmg5           = nullptr;
 static void *g_origDealWaveNext       = nullptr;
 static void *g_origDoSpawnNext        = nullptr;
 static void *g_origRangeFindTargets   = nullptr;
@@ -518,11 +510,14 @@ static void *g_origTargetVerifyPs     = nullptr;
 static void *g_origTargetVerifyNoSide = nullptr;
 static void *g_origTargetVerifyAdv    = nullptr;
 static void *g_origIfDmgTargetSide    = nullptr;
+static void *g_origIfTargetExec       = nullptr;
+static void *g_origIfTargetSideExec   = nullptr;
 static void *g_origApplyElemPreproc   = nullptr;
 static void *g_origSelTrigValidate    = nullptr;
 static void *g_origRangedSelTrigVal   = nullptr;
 static void *g_origSelTrigHidden      = nullptr;
 static void *g_origProjValSetData     = nullptr;
+static void *g_origProjValVerify      = nullptr;
 static void *g_origUnitOnBorn         = nullptr;
 static void *g_origMoveLikeRespawn    = nullptr;
 static void *g_origUmGetById          = nullptr;
@@ -533,7 +528,11 @@ static void *g_origUmTryGetById       = nullptr;
 static void *g_origUmTryGetByUid      = nullptr;
 static void *g_origInvDmgExec         = nullptr;
 static void *g_origGbIsTargetSide     = nullptr;
+static void *g_origGbOnTick           = nullptr;
+static void *g_origAuraOnTick         = nullptr;
+static void *g_origGlobalAuraOnTick   = nullptr;
 static void *g_origAdvProjReset       = nullptr;
+static void *g_origAdvProjValidate    = nullptr;
 static void *g_origSpawnMultiSide     = nullptr;
 static void *g_origSpawnTileSide      = nullptr;
 static void *g_origWangSortCmp        = nullptr;
@@ -542,6 +541,12 @@ static void *g_origCharHpUpdate       = nullptr;
 static void *g_fnSnapGetEntity        = nullptr;
 static void *g_fnModGetSource         = nullptr;
 static void *g_fnSliderSetFillColor   = nullptr;
+static void *g_fnProjGetSource        = nullptr;
+static void *g_fnAbilityGetOwner      = nullptr;
+static void *g_fnGetLayerMask         = nullptr;
+static void *g_fnBehGetEnabled        = nullptr;
+static void *g_fnBehSetEnabled        = nullptr;
+static MethodInfo *g_mMoveIsAdj       = nullptr;
 
 // 运行状态
 static void          *g_lastBc = nullptr;
@@ -551,14 +556,7 @@ static volatile LONG  g_tickCounter = 0;
 static volatile LONG  g_wavePaused = 0;
 static volatile LONG  g_waveBlockSyncReq = 0;
 
-// 动态开关与 UID 名单
-static volatile LONG g_allAllyTrueDmg = 0;
-static uint32_t      g_trueDmgUids[SB_MAX_UIDS];
-static int           g_trueDmgN = 0;
-static volatile LONG g_stripAllEnemy = 0;
-static volatile LONG g_stripPersistAll = 0;
-static uint32_t      g_stripDrUids[SB_MAX_UIDS];
-static int           g_stripDrN = 0;
+// 木桩状态
 static SbDummyInfo   g_dummies[SB_MAX_DUMMIES];
 
 // 斗蛐蛐模式状态
@@ -619,6 +617,14 @@ struct SbHpBarColorSlot
 static SbHpBarColorSlot g_hpBarSlots[64];
 static int              g_hpBarSlotN = 0;
 static volatile LONG    g_hpBarForceRefresh = 0;
+struct SbAuraEpochSlot
+{
+    void *aura;
+    LONG  lastEpoch;
+};
+static SbAuraEpochSlot  g_auraEpochSlots[96];
+static int              g_auraEpochSlotN = 0;
+static volatile LONG    g_duelAuraEpoch = 1;
 
 // 伤害记录状态
 static SbDpsEntry    g_dps[SB_MAX_DPS];
@@ -640,8 +646,6 @@ static char          g_lastMsg[160] = "就绪（进入作战后自动采样小�
 
 // 待执行队列
 static SbDummyReq      g_dummyReq;
-static SbBuffReq       g_buffReq;
-static SbStripReq      g_stripReq;
 static SbDuelCfgReq    g_duelCfgReq;
 static SbDuelTeamReq   g_duelTeamReq;
 static SbDuelStatsReq  g_duelStatsReq;
@@ -672,8 +676,6 @@ static void         *g_pendCharLoads[24] = { nullptr };
 static unsigned int  g_pendCharPins[24]  = { 0 };
 static int           g_pendCharLoadN = 0;
 static int           g_rtCharSeq = 900000;
-
-static volatile LONG g_inStripRetry = 0;
 
 static void EnsureSbCs()
 {
@@ -718,14 +720,6 @@ static void UidListAdd(uint32_t *arr, int &n, int cap, uint32_t uid)
 {
     if (!uid || UidListHas(arr, n, uid)) return;
     if (n < cap) arr[n++] = uid;
-}
-
-static void UidListDel(uint32_t *arr, int &n, uint32_t uid)
-{
-    for (int i = 0; i < n; ++i)
-    {
-        if (arr[i] == uid) { arr[i] = arr[--n]; return; }
-    }
 }
 
 static uint32_t EntityUid(void *ent)
@@ -847,8 +841,6 @@ static void OnNewBattle(void *bc)
     SbLock();
     g_dpsN = 0;
     memset(g_dps, 0, sizeof(g_dps));
-    g_trueDmgN = 0;
-    g_stripDrN = 0;
     memset(g_dummies, 0, sizeof(g_dummies));
     g_duelEntryN = 0;
     memset(g_duelEntries, 0, sizeof(g_duelEntries));
@@ -858,6 +850,8 @@ static void OnNewBattle(void *bc)
     memset(g_duelCardEntries, 0, sizeof(g_duelCardEntries));
     g_duelAutoCdN = 0;
     g_duelTokCdN = 0;
+    g_sbAutoSkillN = 0;
+    memset(g_sbAutoSkillUids, 0, sizeof(g_sbAutoSkillUids));
     g_duelBlueAlive = 0;
     g_duelRedAlive = 0;
     memset(g_duelFacAlive, 0, sizeof(g_duelFacAlive));
@@ -866,6 +860,9 @@ static void OnNewBattle(void *bc)
     memset(&g_respawnInheritStats, 0, sizeof(g_respawnInheritStats));
     g_hpBarSlotN = 0;
     memset(g_hpBarSlots, 0, sizeof(g_hpBarSlots));
+    g_auraEpochSlotN = 0;
+    memset(g_auraEpochSlots, 0, sizeof(g_auraEpochSlots));
+    InterlockedIncrement(&g_duelAuraEpoch);
     InterlockedExchange(&g_hpBarForceRefresh, 0);
     InterlockedExchange(&g_duelPhase, 0);
     g_tileMapBc = nullptr;
@@ -1005,6 +1002,21 @@ static void DetourOnTick(void *self, void *mi)
     orig(self, mi);
 }
 
+static bool IsTokenUnit(void *u);
+static void *FindTokenHost(void *tok);
+static void *FindCharByUidFast(uint32_t uid);
+
+static bool IsHostTokenPair(void *a, void *b)
+{
+    if (!SObjReadable(a) || !SObjReadable(b) || a == b) return false;
+    void *ha = IsTokenUnit(a) ? FindTokenHost(a) : nullptr;
+    void *hb = IsTokenUnit(b) ? FindTokenHost(b) : nullptr;
+    if (ha && ha == b) return true;
+    if (hb && hb == a) return true;
+    if (ha && hb && ha == hb) return true;
+    return false;
+}
+
 static bool DetourApplyModifier(void *self, char *modRef, bool force, void *mi)
 {
     typedef bool (*Fn)(void *, char *, bool, void *);
@@ -1034,7 +1046,11 @@ static bool DetourApplyModifier(void *self, char *modRef, bool force, void *mi)
                 if (sFac > 0)
                 {
                     if (tFac == 0) return false;
-                    if (sFac == tFac && sUid != EntityUid(self)) return false;
+                    if (sFac == tFac && sUid != EntityUid(self))
+                    {
+                        void *srcEnt = src ? src : (sUid ? FindCharByUidFast(sUid) : nullptr);
+                        if (!IsHostTokenPair(self, srcEnt)) return false;
+                    }
                 }
                 else if (tFac > 0 && (src != nullptr || sUid != 0))
                 {
@@ -1055,71 +1071,9 @@ static bool DetourApplyModifier(void *self, char *modRef, bool force, void *mi)
         }
     }
 
-    bool wantStrip = false;
-    int64_t preVal = 0;
-    if (!g_inStripRetry && modRef && SObjReadable(self))
-    {
-        int tt = *(const int *)(modRef + 0x60);
-        int dt = *(const int *)(modRef + 0x64);
-        if (tt == 0 && dt == 2 && !IsPlayerSideUnit(self) && EntitySide(self) == 2)
-        {
-            uint32_t uid = EntityUid(self);
-            if (g_stripAllEnemy || UidListHas(g_stripDrUids, g_stripDrN, uid))
-            {
-                wantStrip = true;
-                preVal = *(const int64_t *)(modRef + 0x30);
-                // 若开启真伤，跳过免疫/格挡校验掩码
-                *(int32_t *)(modRef + 0x44) |= 0x0F;
-            }
-        }
-    }
-
     bool ok = orig(self, modRef, force, mi);
-
-    if (wantStrip && modRef)
-    {
-        int cr = *(const int *)(modRef + 0x70);
-        int dt = *(const int *)(modRef + 0x64);
-        // 若被无敌/盾阻挡拦截且原本有伤害，清零取消原因并强行放行一次
-        if ((!ok || cr == 1 || cr == 3 || cr == 4 || dt == 0) && preVal > 0)
-        {
-            *(int *)(modRef + 0x64) = 2; // MINUS
-            *(int *)(modRef + 0x70) = 0; // NONE
-            *(int64_t *)(modRef + 0x30) = preVal;
-            *(int32_t *)(modRef + 0x44) = 0x7FFFFFFF;
-            InterlockedExchange(&g_inStripRetry, 1);
-            ok = orig(self, modRef, true, mi);
-            InterlockedExchange(&g_inStripRetry, 0);
-        }
-    }
-
     if (modRef) RecordDpsModifier(self, modRef);
     return ok;
-}
-
-static int64_t DetourCalcDmg5(void *target, void *source, bool trigT, bool trigS, char *atkInfo, void *mi)
-{
-    typedef int64_t (*Fn)(void *, void *, bool, bool, char *, void *);
-    Fn orig = (Fn)g_origCalcDmg5;
-    if (!orig) return 0;
-
-    if (atkInfo && SObjReadable(source))
-    {
-        bool makeTrue = false;
-        if (g_allAllyTrueDmg && IsPlayerSideUnit(source) && EntitySide(source) == 1) makeTrue = true;
-        else
-        {
-            uint32_t suid = EntityUid(source);
-            if (suid && UidListHas(g_trueDmgUids, g_trueDmgN, suid)) makeTrue = true;
-        }
-        if (makeTrue)
-        {
-            int dtype = *(const int *)(atkInfo + 0x00); // AttackInfo.damageType (unboxed 0x00)
-            if (dtype == 1 || dtype == 2)               // PHYSICAL or MAGICAL -> PURE(3)
-                *(int *)(atkInfo + 0x00) = 3;
-        }
-    }
-    return orig(target, source, trigT, trigS, atkInfo, mi);
 }
 
 static bool DetourDealWaveMoveNext(void *self, void *mi)
@@ -1138,8 +1092,6 @@ static bool DetourDoSpawnMoveNext(void *self, void *mi)
     return orig ? orig(self, mi) : false;
 }
 
-static bool IsTokenUnit(void *u);
-static void *FindTokenHost(void *tok);
 static int GetDuelFactionByUid(uint32_t uid);
 static void SetUnitDuelFaction(void *u, int faction, int depth = 0);
 static void ClearUnitDuelState(uint32_t uid);
@@ -1468,21 +1420,161 @@ static bool DetourSelTrigHidden(void *self, void *target, void *mi)
     return CallTrigWithCrossSideFlip(g_origSelTrigHidden, self, target, mi);
 }
 
+// 斗蛐蛐飞行物阵营判定辅助（支持逻各斯 S3 ProjectileAuraAbility / EliminateProjectileAbility 拦截敌对阵营干员飞行物）
+static void *GetProjectileSourceEnt(void *proj)
+{
+    if (!SObjReadable(proj)) return nullptr;
+    if (g_fnProjGetSource)
+    {
+        typedef void *(*Fn)(void *, void *);
+        void *src = ((Fn)g_fnProjGetSource)(proj, nullptr);
+        if (SObjReadable(src)) return src;
+    }
+    return nullptr;
+}
+
+static bool UnboxBoolVal(Il2CppObject *o);
+
+static void EnsureDuelProjAdjustable(void *proj)
+{
+    if (!SObjReadable(proj)) return;
+    // 若干员飞行物具备支持调速的 Movement，且 _movementAdjustableStatus == AUTOMATIC(0)，
+    // 但因特效挂在子节点而非 _mainEffect 字符串导致原版把 movementAdjustable 置 0，则放开调速与消除
+    if (*(const unsigned char *)((const char *)proj + 0x17C) != 0) return;
+    if (*(const int *)((const char *)proj + 0x88) != 0) return; // 非 AUTOMATIC（如显式 NO=2）尊重原配置
+    void *mov = *(void **)((const char *)proj + 0xF8);          // Projectile.m_movement
+    if (!SObjReadable(mov)) return;
+    MethodInfo *mAdj = g_mMoveIsAdj ? g_mMoveIsAdj : SFindMethod(*(Il2CppClass **)mov, "get_movementAdjustable", 0);
+    if (!mAdj || !UnboxBoolVal(ir::Invoke(mAdj, mov, nullptr))) return;
+    *(unsigned char *)((char *)proj + 0x17C) = 1; // <movementAdjustable>
+    if (*(const int *)((const char *)proj + 0x84) == 0)
+        *(unsigned char *)((char *)proj + 0x17D) = 1; // <eliminatable>
+}
+
 static void DetourProjValSetData(void *self, void *owner, void *bb, void *mi)
 {
     typedef void (*Fn)(void *, void *, void *, void *);
     Fn orig = (Fn)g_origProjValSetData;
+    // 不再在 SetData 阶段盲写 m_targetSideMask，交由 VerifyTarget 在每帧按实时阵营精确判定
     if (orig) orig(self, owner, bb, mi);
-    if (g_duelOn && SObjReadable(self) && SObjReadable(owner) && SInherits(owner, g_kChar))
+}
+
+static bool DetourProjValVerify(void *self, void *owner, void *target, void *mi)
+{
+    typedef bool (*Fn)(void *, void *, void *, void *);
+    Fn orig = (Fn)g_origProjValVerify;
+    if (!orig) return false;
+    if (g_duelOn && SObjReadable(self) && SObjReadable(owner) && SObjReadable(target))
     {
-        int sFac = GetDuelFactionByUid(EntityUid(owner));
-        if (sFac == 0) sFac = GetUnitDuelFaction(owner);
-        if (sFac > 0)
+        int ownerFac = SInherits(owner, g_kChar) ? GetUnitDuelFaction(owner) : 0;
+        void *src = GetProjectileSourceEnt(target);
+        int srcFac = (SObjReadable(src) && SInherits(src, g_kChar)) ? GetUnitDuelFaction(src) : 0;
+
+        if (ownerFac > 0)
         {
-            int origMask = *(const int *)((const char *)self + 0x18);
-            if (origMask >= 1 && origMask <= 3) *(int *)((char *)self + 0x34) = EntitySide(owner) == 2 ? 2 : 1;
+            if (g_duelPhase == 0) return false; // 备战停火阶段不拦截
+            if (srcFac == 0) return false;      // 斗蛐蛐参与者与旁观者/原生敌人隔离
+            int wantSide = *(const int *)((const char *)self + 0x18); // _targetSide: 1=ALLY, 2=ENEMY, 3=ALL
+            if (wantSide == 2 && srcFac == ownerFac) return false;
+            if (wantSide == 1 && srcFac != ownerFac) return false;
+            if (wantSide < 1 || wantSide > 3) return false;
+
+            int oldMask = *(const int *)((const char *)self + 0x34);
+            *(int *)((char *)self + 0x34) = *(const int *)((const char *)target + 0x1C);
+            bool ok = orig(self, owner, target, mi);
+            *(int *)((char *)self + 0x34) = oldMask;
+            if (ok && wantSide == 2 && srcFac != ownerFac)
+                EnsureDuelProjAdjustable(target);
+            return ok;
+        }
+        else if (srcFac > 0)
+        {
+            return false; // 旁观者/原生敌人不拦截斗蛐蛐干员飞行物
         }
     }
+    return orig(self, owner, target, mi);
+}
+
+static void *FindSnapshotDuelActor(void *snapshot, int tgtType, void *tgtEnt)
+{
+    if (!snapshot || !g_fnSnapGetEntity) return nullptr;
+    typedef void *(*GetEntFn)(void *, int, void *);
+    GetEntFn getEnt = (GetEntFn)g_fnSnapGetEntity;
+    // ActionTargetType: 0=TARGET, 1=SOURCE, 2=BUFF_SOURCE, 3=BUFF_OWNER, 4=MOD_TARGET, 5=MOD_SOURCE, 10=ABILITY_OWNER, 11=MOD_ORIG_SRC
+    static const int kOrderDefault[]  = { 10, 1, 2, 5, 11, 3, 0 };
+    static const int kOrderFromSrc[]  = { 0, 3, 4, 10, 1 };
+    const int *order = (tgtType == 1 || tgtType == 2 || tgtType == 5 || tgtType == 11) ? kOrderFromSrc : kOrderDefault;
+    const int n      = (tgtType == 1 || tgtType == 2 || tgtType == 5 || tgtType == 11) ? 5 : 7;
+    for (int i = 0; i < n; ++i)
+    {
+        if (order[i] == tgtType) continue;
+        void *e = getEnt(snapshot, order[i], nullptr);
+        if (SObjReadable(e) && e != tgtEnt && SInherits(e, g_kChar)) return e;
+    }
+    return nullptr;
+}
+
+static bool DetourIfTargetExec(void *self, void *bb, int sourceType, void *snapshot, void *mi)
+{
+    typedef bool (*Fn)(void *, void *, int, void *, void *);
+    typedef void *(*GetEntFn)(void *, int, void *);
+    Fn orig = (Fn)g_origIfTargetExec;
+    if (!orig) return false;
+    if (g_duelOn && SObjReadable(self) && snapshot && g_fnSnapGetEntity &&
+        *(const unsigned char *)((const char *)self + 0x1A) != 0 &&
+        *(const int *)((const char *)self + 0x1C) == 2) // _checkTargetUnitType && _unitType == ENEMY(2)
+    {
+        int tgtType = *(const int *)((const char *)self + 0x10);
+        void *tgtEnt = ((GetEntFn)g_fnSnapGetEntity)(snapshot, tgtType, nullptr);
+        if (SObjReadable(tgtEnt) && SInherits(tgtEnt, g_kChar))
+        {
+            int tFac = GetUnitDuelFaction(tgtEnt);
+            if (tFac > 0)
+            {
+                void *actor = FindSnapshotDuelActor(snapshot, tgtType, tgtEnt);
+                int sFac = actor ? GetUnitDuelFaction(actor) : 0;
+                if (sFac == 0 || sFac != tFac)
+                {
+                    *(int *)((char *)self + 0x1C) = 1; // 临时以 CHARACTER(1) 通过类型校验，保留其余运动/存活等条件
+                    bool ok = orig(self, bb, sourceType, snapshot, mi);
+                    *(int *)((char *)self + 0x1C) = 2;
+                    return ok;
+                }
+            }
+        }
+    }
+    return orig(self, bb, sourceType, snapshot, mi);
+}
+
+static bool DetourIfTargetSideExec(void *self, void *bb, int sourceType, void *snapshot, void *mi)
+{
+    typedef bool (*Fn)(void *, void *, int, void *, void *);
+    typedef void *(*GetEntFn)(void *, int, void *);
+    Fn orig = (Fn)g_origIfTargetSideExec;
+    if (!orig) return false;
+    if (g_duelOn && SObjReadable(self) && snapshot && g_fnSnapGetEntity)
+    {
+        int tgtType = *(const int *)((const char *)self + 0x14);
+        void *tgtEnt = ((GetEntFn)g_fnSnapGetEntity)(snapshot, tgtType, nullptr);
+        if (SObjReadable(tgtEnt) && SInherits(tgtEnt, g_kChar))
+        {
+            int tFac = GetUnitDuelFaction(tgtEnt);
+            if (tFac > 0)
+            {
+                void *actor = FindSnapshotDuelActor(snapshot, tgtType, tgtEnt);
+                int sFac = actor ? GetUnitDuelFaction(actor) : 0;
+                if (sFac > 0)
+                {
+                    int mask = *(const int *)((const char *)self + 0x10); // 1=ALLY, 2=ENEMY, 3=ALL
+                    if (mask == 2) return sFac != tFac;
+                    if (mask == 1) return sFac == tFac;
+                    if (mask == 3) return true;
+                    return false;
+                }
+            }
+        }
+    }
+    return orig(self, bb, sourceType, snapshot, mi);
 }
 
 static bool DetourIfDamageTargetSide(void *self, void *bb, int sourceType, void *snapshot, void *mi)
@@ -1649,19 +1741,176 @@ static bool DetourGbIsTargetSide(void *self, int targetSide, int runtimeTargetSi
     return ok;
 }
 
+static void RestartAuraColliders(void *aura)
+{
+    if (!SObjReadable(aura) || !g_fnBehGetEnabled || !g_fnBehSetEnabled) return;
+    typedef bool (*GetEnFn)(void *, void *);
+    typedef void (*SetEnFn)(void *, bool, void *);
+    void *cols = *(void **)((const char *)aura + 0x190); // AuraAbility.m_colliders
+    if (!SObjReadable(cols)) return;
+    int cnt = *(const int *)((const char *)cols + 0x18);
+    if (cnt <= 0 || cnt > 64) return;
+    void **arr = (void **)((const char *)cols + 0x20);
+    for (int i = 0; i < cnt; ++i)
+    {
+        void *c = arr[i];
+        if (!SObjReadable(c)) continue;
+        if (((GetEnFn)g_fnBehGetEnabled)(c, nullptr))
+        {
+            ((SetEnFn)g_fnBehSetEnabled)(c, false, nullptr);
+            ((SetEnFn)g_fnBehSetEnabled)(c, true, nullptr);
+        }
+    }
+}
+
+static bool ConsumeAuraEpochChanged(void *aura, LONG curEpoch)
+{
+    for (int i = 0; i < g_auraEpochSlotN; ++i)
+    {
+        if (g_auraEpochSlots[i].aura == aura)
+        {
+            if (g_auraEpochSlots[i].lastEpoch == curEpoch) return false;
+            g_auraEpochSlots[i].lastEpoch = curEpoch;
+            return true;
+        }
+    }
+    if (g_auraEpochSlotN < 96)
+    {
+        g_auraEpochSlots[g_auraEpochSlotN].aura = aura;
+        g_auraEpochSlots[g_auraEpochSlotN].lastEpoch = curEpoch;
+        ++g_auraEpochSlotN;
+        return g_duelOn != 0;
+    }
+    return false;
+}
+
+// 斗蛐蛐光环（AuraAbility）& 全局光环（GlobalAuraAbility）& 全局 Buff（GlobalBuff）同步：
+// AuraAbility 依赖 Unity Physics2D OnTriggerEnter2D，仅改 m_layerMask 不会让已重叠的碰撞体重进触发器，
+// 因此在层掩码变化或阵营/开战状态变化时同步重启已启用的 m_colliders（与原生 RestartAuraBySideType 一致）。
+static void DetourAuraOnTick(void *self, int64_t deltaFp, void *mi)
+{
+    typedef void (*Fn)(void *, int64_t, void *);
+    typedef void *(*GetOwnerFn)(void *, void *);
+    typedef int (*GetMaskFn)(int, void *);
+    Fn orig = (Fn)g_origAuraOnTick;
+    if (SObjReadable(self) && g_fnAbilityGetOwner && g_fnGetLayerMask)
+    {
+        void *owner = ((GetOwnerFn)g_fnAbilityGetOwner)(self, nullptr);
+        void *validator = *(void **)((const char *)self + 0x160); // AuraAbility._targetValidator
+        if (SObjReadable(owner) && SInherits(owner, g_kChar) && SObjReadable(validator))
+        {
+            int fac = g_duelOn ? GetUnitDuelFaction(owner) : 0;
+            char *opt = (char *)validator + 0x18; // TargetValidator._targetOptions
+            SyncTargetOptionsForDuel(opt, EntitySide(owner) == 2 ? 2 : 1, fac);
+            int sideMask = *(const int *)(opt + 0x54);
+            int wantLayer = ((GetMaskFn)g_fnGetLayerMask)(sideMask, nullptr);
+            bool maskChanged = false;
+            if (*(const int *)((const char *)self + 0x178) != wantLayer)
+            {
+                *(int *)((char *)self + 0x178) = wantLayer;
+                maskChanged = true;
+            }
+            LONG curEpoch = InterlockedCompareExchange(&g_duelAuraEpoch, 0, 0);
+            bool epochChanged = ConsumeAuraEpochChanged(self, curEpoch);
+            if (maskChanged || (epochChanged && g_duelOn && fac > 0))
+                RestartAuraColliders(self);
+        }
+    }
+    if (orig) orig(self, deltaFp, mi);
+}
+
+static void DetourGlobalAuraOnTick(void *self, int64_t deltaFp, void *mi)
+{
+    typedef void (*Fn)(void *, int64_t, void *);
+    typedef void *(*GetOwnerFn)(void *, void *);
+    Fn orig = (Fn)g_origGlobalAuraOnTick;
+    if (SObjReadable(self) && g_fnAbilityGetOwner)
+    {
+        void *owner = ((GetOwnerFn)g_fnAbilityGetOwner)(self, nullptr);
+        void *validator = *(void **)((const char *)self + 0x138); // GlobalAuraAbility._targetValidator
+        if (SObjReadable(owner) && SInherits(owner, g_kChar) && SObjReadable(validator))
+        {
+            int fac = g_duelOn ? GetUnitDuelFaction(owner) : 0;
+            SyncTargetOptionsForDuel((char *)validator + 0x18, EntitySide(owner) == 2 ? 2 : 1, fac);
+        }
+    }
+    if (orig) orig(self, deltaFp, mi);
+}
+
+static void DetourGbOnTick(void *self, int64_t deltaFp, void *mi)
+{
+    typedef void (*Fn)(void *, int64_t, void *);
+    typedef int (*GetMaskFn)(int, void *);
+    Fn orig = (Fn)g_origGbOnTick;
+    if (SObjReadable(self) && g_fnGetLayerMask)
+    {
+        char *opt = (char *)self + 0xE0; // GlobalBuff.m_options
+        uint32_t srcUid = *(const uint32_t *)(opt + 0x58); // m_sourceSnapshot.Key
+        if (srcUid)
+        {
+            void *src = FindCharByUidFast(srcUid);
+            int fac = 0;
+            if (g_duelOn)
+            {
+                fac = GetDuelFactionByUid(srcUid);
+                if (fac == 0 && src) fac = GetUnitDuelFaction(src);
+            }
+            if (fac > 0 || (src && SInherits(src, g_kChar)))
+            {
+                SyncTargetOptionsForDuel(opt, (src && EntitySide(src) == 2) ? 2 : 1, fac);
+                int sideMask = *(const int *)(opt + 0x54);
+                int wantLayer = ((GetMaskFn)g_fnGetLayerMask)(sideMask, nullptr);
+                if (*(const int *)((const char *)self + 0xB8) != wantLayer)
+                    *(int *)((char *)self + 0xB8) = wantLayer;
+            }
+        }
+    }
+    if (orig) orig(self, deltaFp, mi);
+}
+
 static void DetourAdvProjReset(void *self, void *owner, void *ability, void *validator, void *mi)
 {
     typedef void (*Fn)(void *, void *, void *, void *, void *);
     Fn orig = (Fn)g_origAdvProjReset;
+    // 交由 _ValidateProjectile 按实时阵营精确判定，避免部署先后顺序导致失效或误伤同阵营
     if (orig) orig(self, owner, ability, validator, mi);
-    if (g_duelOn && SObjReadable(self) && SObjReadable(owner) && SInherits(owner, g_kChar))
+}
+
+static bool DetourAdvProjValidate(void *self, void *projectile, void *mi)
+{
+    typedef bool (*Fn)(void *, void *, void *);
+    Fn orig = (Fn)g_origAdvProjValidate;
+    if (!orig) return false;
+    if (g_duelOn && SObjReadable(self) && SObjReadable(projectile))
     {
-        if (GetUnitDuelFaction(owner) > 0)
+        void *owner = *(void **)((const char *)self + 0x30); // TargetSelector.m_owner
+        int ownerFac = (SObjReadable(owner) && SInherits(owner, g_kChar)) ? GetUnitDuelFaction(owner) : 0;
+        void *src = GetProjectileSourceEnt(projectile);
+        int srcFac = (SObjReadable(src) && SInherits(src, g_kChar)) ? GetUnitDuelFaction(src) : 0;
+
+        if (ownerFac > 0)
         {
-            int ts = *(const int *)((const char *)self + 0xC0);
-            if (ts >= 1 && ts <= 3) *(int *)((char *)self + 0xC4) = EntitySide(owner) == 2 ? 2 : 1;
+            if (g_duelPhase == 0) return false;
+            if (srcFac == 0) return false;
+            int wantSide = *(const int *)((const char *)self + 0xC0); // _targetSide: 1=ALLY, 2=ENEMY, 3=ALL
+            if (wantSide == 2 && srcFac == ownerFac) return false;
+            if (wantSide == 1 && srcFac != ownerFac) return false;
+            if (wantSide < 1 || wantSide > 3) return false;
+
+            int oldMask = *(const int *)((const char *)self + 0xC4);
+            *(int *)((char *)self + 0xC4) = *(const int *)((const char *)projectile + 0x1C);
+            bool ok = orig(self, projectile, mi);
+            *(int *)((char *)self + 0xC4) = oldMask;
+            if (ok && wantSide == 2 && srcFac != ownerFac)
+                EnsureDuelProjAdjustable(projectile);
+            return ok;
+        }
+        else if (srcFac > 0)
+        {
+            return false;
         }
     }
+    return orig(self, projectile, mi);
 }
 
 static int DetourSpawnMultiSide(void *self, int sourceType, void *mi)
@@ -1803,9 +2052,14 @@ static bool DetourTargetVerifyAdv(char *selfOpt, void *target, bool checkExtraPr
     {
         int tSide = *(const int *)((const char *)target + 0x1C);
         int savedSrcSide = *(const int *)(selfOpt + 0x48);
+        unsigned char chkUnit = *(const unsigned char *)(selfOpt + 0x30); // TargetOptions.checkUnitType
+        int savedUnitMask = *(const int *)(selfOpt + 0x34);               // TargetOptions.unitTypeMask (CHARACTER=1, ENEMY=2, TOKEN=4)
         *(int *)(selfOpt + 0x48) = (tSide == 1) ? 2 : 1; // 让 _VerifyAdvanced 对跨阵营单位执行敌对隐匿/迷彩/不可选中判定
+        if (chkUnit != 0 && (savedUnitMask & 2) != 0 && (savedUnitMask & 1) == 0)
+            *(int *)(selfOpt + 0x34) = savedUnitMask | 5; // 敌方专用 UnitTypeMask.ENEMY 同步放行敌对阵营干员与召唤物
         bool ok = orig(selfOpt, target, checkExtraProf, mi);
         *(int *)(selfOpt + 0x48) = savedSrcSide;
+        if (chkUnit != 0) *(int *)(selfOpt + 0x34) = savedUnitMask;
         return ok;
     }
     return orig(selfOpt, target, checkExtraProf, mi);
@@ -2213,120 +2467,6 @@ static void RemoveBuffByKeyOn(void *ent, const char *keyStr, bool exact)
     }
 }
 
-static void ClearCustomBuffsOn(void *ent)
-{
-    if (!SObjReadable(ent) || !g_mRemoveBuff) return;
-    void *bc = *(void **)((const char *)ent + g_offEntBuffCon);
-    if (!SObjReadable(bc)) return;
-    void *dbl = *(void **)((const char *)bc + 0x18);
-    if (!SObjReadable(dbl)) return;
-    void *lst = *(void **)((const char *)dbl + 0x10);
-    if (!SObjReadable(lst)) return;
-
-    void *arr = *(void **)((const char *)lst + 0x10);
-    int sz = *(const int *)((const char *)lst + 0x18);
-    if (!SObjReadable(arr) || sz <= 0) return;
-
-    uint32_t rmUids[32];
-    int rmN = 0;
-    const char *base = (const char *)arr + 0x20;
-    for (int i = 0; i < sz && i < 256 && rmN < 32; ++i)
-    {
-        void *bObj = *(void **)(base + (size_t)i * 16);
-        if (!SObjReadable(bObj)) continue;
-        Il2CppString *bk = *(Il2CppString **)((const char *)bObj + 0x208);
-        char key[48] = { 0 };
-        SCsToUtf8(bk, key, sizeof(key));
-        if (strncmp(key, "ark_mod_", 8) == 0 && strncmp(key, "ark_mod_duel_", 13) != 0)
-        {
-            uint32_t buid = *(const uint32_t *)((const char *)bObj + 0x218);
-            if (buid) rmUids[rmN++] = buid;
-        }
-    }
-    for (int i = 0; i < rmN; ++i)
-    {
-        uint32_t u = rmUids[i];
-        void *a[1] = { &u };
-        ir::Invoke(g_mRemoveBuff, ent, a);
-    }
-}
-
-static void StripUnitMitigationNow(void *ent, bool zeroDef)
-{
-    if (!SObjReadable(ent)) return;
-    // 1. 清屏障 m_es
-    if (g_mSetEs)
-    {
-        int64_t zeroFp = 0;
-        void *a[1] = { &zeroFp };
-        ir::Invoke(g_mSetEs, ent, a);
-    }
-    // 2. 清异常标记（无敌/不死/隐匿/迷彩/不可选中）& 庇护组合
-    if (g_mRmAbFlag)
-    {
-        const int rmFlags[] = { 5, 6, 9, 17, 2 };
-        for (int i = 0; i < 5; ++i)
-        {
-            int f = rmFlags[i];
-            void *a[1] = { &f };
-            ir::Invoke(g_mRmAbFlag, ent, a);
-        }
-    }
-    if (g_mRmAbCombo)
-    {
-        int c = 1; // SHELTERING
-        void *a[1] = { &c };
-        ir::Invoke(g_mRmAbCombo, ent, a);
-    }
-    // 3. 剥离所有护盾类 Buff
-    void *bc = *(void **)((const char *)ent + g_offEntBuffCon);
-    if (SObjReadable(bc) && g_mRemoveBuff)
-    {
-        void *dbl = *(void **)((const char *)bc + 0x18);
-        void *lst = SObjReadable(dbl) ? *(void **)((const char *)dbl + 0x10) : nullptr;
-        void *arr = SObjReadable(lst) ? *(void **)((const char *)lst + 0x10) : nullptr;
-        int   sz  = SObjReadable(lst) ? *(const int *)((const char *)lst + 0x18) : 0;
-        if (SObjReadable(arr) && sz > 0)
-        {
-            uint32_t shUids[32];
-            int shN = 0;
-            const char *base = (const char *)arr + 0x20;
-            for (int i = 0; i < sz && i < 256 && shN < 32; ++i)
-            {
-                void *bObj = *(void **)(base + (size_t)i * 16);
-                if (!SObjReadable(bObj)) continue;
-                unsigned char hasSh = *(const unsigned char *)((const char *)bObj + 0x27C);
-                if (hasSh)
-                {
-                    uint32_t buid = *(const uint32_t *)((const char *)bObj + 0x218);
-                    if (buid) shUids[shN++] = buid;
-                }
-            }
-            for (int i = 0; i < shN; ++i)
-            {
-                uint32_t u = shUids[i];
-                void *a[1] = { &u };
-                ir::Invoke(g_mRemoveBuff, ent, a);
-            }
-        }
-    }
-    // 4. 可选双抗归零
-    if (zeroDef && g_mAttrOverwriteRaw)
-    {
-        void *attr = *(void **)((const char *)ent + g_offEntAttr);
-        if (SObjReadable(attr))
-        {
-            int64_t zero = 0;
-            unsigned char ref = 1;
-            int tDef = 2, tRes = 3;
-            void *aDef[3] = { &tDef, &zero, &ref };
-            void *aRes[3] = { &tRes, &zero, &ref };
-            ir::Invoke(g_mAttrOverwriteRaw, attr, aDef);
-            ir::Invoke(g_mAttrOverwriteRaw, attr, aRes);
-        }
-    }
-}
-
 // 遍历当前 BattleController 的 UnorderedArray<Unit>
 static int CollectUnits(bool isEnemy, void **out, int cap)
 {
@@ -2391,150 +2531,6 @@ static void *FindUnitByUid(uint32_t uid)
     n = CollectUnits(true, buf, 96);
     for (int i = 0; i < n; ++i) if (EntityUid(buf[i]) == uid) return buf[i];
     return nullptr;
-}
-
-static void ApplyBuffToEntity(void *ent, const SbBuffReq &req)
-{
-    if (!SObjReadable(ent)) return;
-    char key[48];
-    snprintf(key, sizeof(key), "ark_mod_%s", req.tag);
-
-    if (!strcmp(req.tag, "invisible"))      { int f = 9;  InjectCustomBuff(ent, key, &f, 1, nullptr, 0, nullptr, 0, nullptr, 0, -1, 0, 0, req.dur); }
-    else if (!strcmp(req.tag, "camo"))      { int f = 17; InjectCustomBuff(ent, key, &f, 1, nullptr, 0, nullptr, 0, nullptr, 0, -1, 0, 0, req.dur); }
-    else if (!strcmp(req.tag, "invincible")){ int f = 5;  InjectCustomBuff(ent, key, &f, 1, nullptr, 0, nullptr, 0, nullptr, 0, -1, 0, 0, req.dur); }
-    else if (!strcmp(req.tag, "undead"))    { int f = 6;  InjectCustomBuff(ent, key, &f, 1, nullptr, 0, nullptr, 0, nullptr, 0, -1, 0, 0, req.dur); }
-    else if (!strcmp(req.tag, "shelter"))   { int c = 1;  InjectCustomBuff(ent, key, nullptr, 0, nullptr, 0, &c, 1, nullptr, 0, -1, 0, 0, req.dur); }
-    else if (!strcmp(req.tag, "immune"))
-    {
-        const int imm[] = { 0, 8, 14, 15, 16, 23, 25, 33, 39, 43 };
-        int cimm = 0; // SLEEPING
-        InjectCustomBuff(ent, key, nullptr, 0, imm, 10, nullptr, 0, &cimm, 1, -1, 0, 0, req.dur);
-    }
-    else if (!strcmp(req.tag, "block"))
-    {
-        float bv = (req.val >= -10.0f && req.val <= 99.0f) ? req.val : 3.0f;
-        InjectCustomBuff(ent, key, nullptr, 0, nullptr, 0, nullptr, 0, nullptr, 0, 5 /*BLOCK_CNT*/, 0 /*ADD*/, bv, req.dur);
-    }
-    else if (!strcmp(req.tag, "barrier"))
-    {
-        if (g_mSetEs)
-        {
-            double cur = (double)(*(const int64_t *)((const char *)ent + g_offEntEs)) / SB_FP_ONE;
-            double add = req.val > 0 ? req.val : 5000.0;
-            int64_t nfp = (int64_t)((cur + add) * SB_FP_ONE);
-            void *a[1] = { &nfp };
-            ir::Invoke(g_mSetEs, ent, a);
-        }
-    }
-    else if (!strcmp(req.tag, "stun"))    { int f = 0;  InjectCustomBuff(ent, key, &f, 1, nullptr, 0, nullptr, 0, nullptr, 0, -1, 0, 0, req.dur > 0 ? req.dur : 8.0f); }
-    else if (!strcmp(req.tag, "freeze"))  { int f = 16; InjectCustomBuff(ent, key, &f, 1, nullptr, 0, nullptr, 0, nullptr, 0, -1, 0, 0, req.dur > 0 ? req.dur : 8.0f); }
-    else if (!strcmp(req.tag, "bind"))    { int f = 15; InjectCustomBuff(ent, key, &f, 1, nullptr, 0, nullptr, 0, nullptr, 0, -1, 0, 0, req.dur > 0 ? req.dur : 8.0f); }
-    else if (!strcmp(req.tag, "silence")) { int f = 14; InjectCustomBuff(ent, key, &f, 1, nullptr, 0, nullptr, 0, nullptr, 0, -1, 0, 0, req.dur > 0 ? req.dur : 8.0f); }
-    else if (!strcmp(req.tag, "clear_custom"))
-    {
-        ClearCustomBuffsOn(ent);
-        UidListDel(g_trueDmgUids, g_trueDmgN, EntityUid(ent));
-    }
-}
-
-static void ExecuteBuffReqOnGameThread(const SbBuffReq &req)
-{
-    if (!strcmp(req.tag, "truedmg"))
-    {
-        if (!strcmp(req.target, "all_ally"))
-        {
-            LONG nv = (req.val == 0.0f) ? 0 : 1;
-            InterlockedExchange(&g_allAllyTrueDmg, nv);
-            SetSbMsg(nv ? "全体我方干员攻击已转为真实伤害" : "已关闭全体我方真伤");
-            return;
-        }
-        uint32_t uid = (uint32_t)strtoul(req.target, nullptr, 10);
-        if (uid)
-        {
-            if (req.val == 0.0f) UidListDel(g_trueDmgUids, g_trueDmgN, uid);
-            else                 UidListAdd(g_trueDmgUids, g_trueDmgN, SB_MAX_UIDS, uid);
-            SetSbMsg(req.val == 0.0f ? "已取消该单位真伤" : "已为该单位开启攻击转真伤");
-        }
-        return;
-    }
-    if (!strcmp(req.tag, "clear_custom") && !strcmp(req.target, "all_ally"))
-    {
-        InterlockedExchange(&g_allAllyTrueDmg, 0);
-    }
-
-    void *list[96];
-    int n = 0;
-    if (!strcmp(req.target, "all_ally"))
-    {
-        void *cbuf[96];
-        int cn = CollectAllChars(cbuf, 96);
-        for (int i = 0; i < cn && n < 96; ++i)
-            if (EntitySide(cbuf[i]) == 1) list[n++] = cbuf[i];
-    }
-    else if (!strcmp(req.target, "all_enemy"))
-    {
-        uint32_t seen[96];
-        int sn = 0;
-        void *cbuf[96];
-        int cn = CollectAllChars(cbuf, 96);
-        for (int i = 0; i < cn && n < 96; ++i)
-        {
-            if (EntitySide(cbuf[i]) == 2)
-            {
-                uint32_t uid = EntityUid(cbuf[i]);
-                UidListAdd(seen, sn, 96, uid);
-                list[n++] = cbuf[i];
-            }
-        }
-        void *ebuf[96];
-        int en = CollectUnits(true, ebuf, 96);
-        for (int i = 0; i < en && n < 96; ++i)
-        {
-            uint32_t uid = EntityUid(ebuf[i]);
-            if (uid && !UidListHas(seen, sn, uid))
-            {
-                UidListAdd(seen, sn, 96, uid);
-                list[n++] = ebuf[i];
-            }
-        }
-    }
-    else
-    {
-        void *u = FindUnitByUid((uint32_t)strtoul(req.target, nullptr, 10));
-        if (u) list[n++] = u;
-    }
-
-    for (int i = 0; i < n; ++i) ApplyBuffToEntity(list[i], req);
-    char msg[128];
-    snprintf(msg, sizeof(msg), n > 0 ? "已注入词条 [%s] → %d 个目标" : "未找到存活目标", req.tag, n);
-    SetSbMsg(msg);
-}
-
-static void ExecuteStripReqOnGameThread(const SbStripReq &req)
-{
-    if (!strcmp(req.target, "all_enemy"))
-    {
-        InterlockedExchange(&g_stripAllEnemy, 1);
-        InterlockedExchange(&g_stripPersistAll, req.persist ? 1 : 0);
-        void *list[64];
-        int n = CollectUnits(true, list, 64);
-        for (int i = 0; i < n; ++i) StripUnitMitigationNow(list[i], req.zeroDef != 0);
-        char msg[128];
-        snprintf(msg, sizeof(msg), "已剥离全体敌方护盾/无敌/减伤（%d 个目标）", n);
-        SetSbMsg(msg);
-    }
-    else
-    {
-        uint32_t uid = (uint32_t)strtoul(req.target, nullptr, 10);
-        void *u = FindUnitByUid(uid);
-        if (u)
-        {
-            UidListAdd(g_stripDrUids, g_stripDrN, SB_MAX_UIDS, uid);
-            StripUnitMitigationNow(u, req.zeroDef != 0);
-            SetSbMsg("已剥离指定敌方的减伤/护盾/无敌");
-        }
-        else SetSbMsg("目标敌人已离场或未找到");
-    }
 }
 
 // 从当前关卡已预加载敌方字典中挑一个地面目标（免加载瞬刷）
@@ -3219,13 +3215,6 @@ static void MaintainDummiesAndPersist()
         if (g_dummies[i].dir >= 0 && g_dummies[i].dir <= 3)
             ApplyEnemyDirection(u, g_dummies[i].dir);
     }
-
-    if (g_stripPersistAll)
-    {
-        void *list[64];
-        int n = CollectUnits(true, list, 64);
-        for (int i = 0; i < n; ++i) StripUnitMitigationNow(list[i], false);
-    }
 }
 
 // ---------------------------------------------------------------- 斗蛐蛐模式（干员 vs 干员）
@@ -3551,6 +3540,7 @@ static void SetUnitDuelFaction(void *u, int faction, int depth)
     }
     SyncEntityLayerToSide(u, 1);
     InterlockedExchange(&g_hpBarForceRefresh, 1);
+    InterlockedIncrement(&g_duelAuraEpoch);
 
     if (faction > 0)
     {
@@ -3788,6 +3778,235 @@ static void ExecuteDuelCfgReqOnGameThread(const SbDuelCfgReq &req)
     }
 }
 
+static bool SbUnitAutoSkGetLocked(uint32_t uid)
+{
+    if (!uid) return false;
+    for (int i = 0; i < g_sbAutoSkillN; ++i)
+        if (g_sbAutoSkillUids[i] == uid) return true;
+    return false;
+}
+
+static bool SbUnitAutoSkGet(uint32_t uid)
+{
+    if (!uid) return false;
+    SbLock();
+    bool has = SbUnitAutoSkGetLocked(uid);
+    SbUnlock();
+    return has;
+}
+
+static bool SbUnitAutoSkSet(uint32_t uid, int mode) // 1=on, 0=off, -1=toggle
+{
+    if (!uid) return false;
+    SbLock();
+    int idx = -1;
+    for (int i = 0; i < g_sbAutoSkillN; ++i)
+        if (g_sbAutoSkillUids[i] == uid) { idx = i; break; }
+    bool want = (mode < 0) ? (idx < 0) : (mode != 0);
+    if (want && idx < 0 && g_sbAutoSkillN < 64)
+        g_sbAutoSkillUids[g_sbAutoSkillN++] = uid;
+    else if (!want && idx >= 0)
+    {
+        for (int i = idx; i + 1 < g_sbAutoSkillN; ++i) g_sbAutoSkillUids[i] = g_sbAutoSkillUids[i + 1];
+        --g_sbAutoSkillN;
+    }
+    SbUnlock();
+    return want;
+}
+
+static bool TryTriggerUnitSkill(void *u, int pSide, char *outReason, int cap)
+{
+    if (outReason && cap > 0) outReason[0] = 0;
+    if (!SObjReadable(u) || !SInherits(u, g_kChar))
+    {
+        if (outReason) snprintf(outReason, cap, "目标不是有效我方干员");
+        return false;
+    }
+    if (!g_mCharHasSkill || !UnboxBoolVal(ir::Invoke(g_mCharHasSkill, u, nullptr)))
+    {
+        if (outReason) snprintf(outReason, cap, "该单位无可用主动技能");
+        return false;
+    }
+    if (g_mCharIsInSkill && UnboxBoolVal(ir::Invoke(g_mCharIsInSkill, u, nullptr)))
+    {
+        if (outReason) snprintf(outReason, cap, "技能正在持续中");
+        return false;
+    }
+    int maxSp = *(const int *)((const char *)u + g_offEntMaxSp);
+    double sp = 0.0;
+    if (g_mGetSp)
+    {
+        Il2CppObject *spr = ir::Invoke(g_mGetSp, u, nullptr);
+        if (spr && ir::Api().il2cpp_object_unbox)
+        {
+            const int64_t *vp = (const int64_t *)ir::Api().il2cpp_object_unbox(spr);
+            if (vp) sp = (double)(*vp) / SB_FP_ONE;
+        }
+    }
+    if (maxSp > 0 && sp < (double)maxSp - 0.05)
+    {
+        if (outReason) snprintf(outReason, cap, "技力未满 (%.0f/%d)", sp, maxSp);
+        return false;
+    }
+    void *sk = g_mCharGetSkill ? ir::Invoke(g_mCharGetSkill, u, nullptr) : nullptr;
+    if (SObjReadable(sk) && g_mSkillIsOpTrig)
+    {
+        int opSide = pSide;
+        void *oa[1] = { &opSide };
+        if (!UnboxBoolVal(ir::Invoke(g_mSkillIsOpTrig, sk, oa)))
+        {
+            if (outReason) snprintf(outReason, cap, "当前不满足开技条件（非手动技或条件未达）");
+            return false;
+        }
+    }
+    bool triggered = false;
+    if (g_mCharOpTrigSkill)
+    {
+        int opSide = pSide;
+        Il2CppString *extra = nullptr;
+        void *ta[2] = { &opSide, extra };
+        triggered = UnboxBoolVal(ir::Invoke(g_mCharOpTrigSkill, u, ta));
+    }
+    if (!triggered && g_mCharRemoteTrig)
+        triggered = UnboxBoolVal(ir::Invoke(g_mCharRemoteTrig, u, nullptr));
+    if (!triggered && outReason)
+        snprintf(outReason, cap, "技能未能触发");
+    return triggered;
+}
+
+static void ExecuteCastSkillReqOnGameThread(const SbCastSkillReq &req)
+{
+    if (!strcmp(req.action, "auto_clear"))
+    {
+        SbLock();
+        g_sbAutoSkillN = 0;
+        memset(g_sbAutoSkillUids, 0, sizeof(g_sbAutoSkillUids));
+        SbUnlock();
+        SetSbMsg("已清除沙盘全部指定自动开技单位");
+        return;
+    }
+
+    void *bc = SReadSingleton(g_kBc);
+    int pSide = SMonoAlive(bc) ? *(const int *)((const char *)bc + g_offBcPlayerSide) : 0;
+
+    // 全部我方单位操作（全部立即开技 / 全部自动开技）
+    if (!strcmp(req.action, "cast_all") || !strcmp(req.action, "auto_all_on"))
+    {
+        void *chars[96];
+        int cn = CollectAllChars(chars, 96);
+        int total = 0, trigN = 0;
+        const bool isAutoAll = !strcmp(req.action, "auto_all_on");
+        for (int i = 0; i < cn; ++i)
+        {
+            void *u = chars[i];
+            if (!SObjReadable(u) || !SInherits(u, g_kChar)) continue;
+            if (EntitySide(u) != 1) continue;
+            void *cd = *(void **)((const char *)u + g_offCharData);
+            if (SObjReadable(cd) && *(const unsigned char *)((const char *)cd + 0x92) != 0) continue; // isHidden
+            if (IsTokenUnit(u) && (!g_mCharHasSkill || !UnboxBoolVal(ir::Invoke(g_mCharHasSkill, u, nullptr)))) continue;
+            ++total;
+            uint32_t uid = EntityUid(u);
+            if (isAutoAll) SbUnitAutoSkSet(uid, 1);
+            if (TryTriggerUnitSkill(u, pSide, nullptr, 0)) ++trigN;
+        }
+        char msg[160];
+        if (total == 0)
+            snprintf(msg, sizeof(msg), "当前场上没有可操作的我方干员");
+        else if (isAutoAll)
+            snprintf(msg, sizeof(msg), "已对全部 %d 名我方单位开启自动开技（立即触发 %d 名）", total, trigN);
+        else
+            snprintf(msg, sizeof(msg), "全部开技：已触发 %d / %d 名我方单位", trigN, total);
+        SetSbMsg(msg);
+        Log("[sb] %s total=%d trig=%d", req.action, total, trigN);
+        return;
+    }
+
+    // 批量选中单位操作（uids 列表）
+    if (req.uidCount > 0)
+    {
+        int found = 0, trigN = 0, onN = 0;
+        const bool isAutoOn  = !strcmp(req.action, "auto_on");
+        const bool isAutoOff = !strcmp(req.action, "auto_off");
+        const bool isAutoTog = !strcmp(req.action, "auto_toggle");
+        for (int i = 0; i < req.uidCount; ++i)
+        {
+            uint32_t uid = req.uids[i];
+            void *u = FindUnitByUid(uid);
+            if (!u || !SInherits(u, g_kChar)) continue;
+            ++found;
+            if (isAutoOn || isAutoOff || isAutoTog)
+            {
+                int mode = isAutoOn ? 1 : (isAutoOff ? 0 : -1);
+                bool on = SbUnitAutoSkSet(uid, mode);
+                if (on)
+                {
+                    ++onN;
+                    if (TryTriggerUnitSkill(u, pSide, nullptr, 0)) ++trigN;
+                }
+            }
+            else
+            {
+                if (TryTriggerUnitSkill(u, pSide, nullptr, 0)) ++trigN;
+            }
+        }
+        char msg[160];
+        if (found == 0)
+            snprintf(msg, sizeof(msg), "所选单位已离场或无效");
+        else if (isAutoOn)
+            snprintf(msg, sizeof(msg), "已为选中 %d 名单位开启自动开技（立即触发 %d 名）", onN, trigN);
+        else if (isAutoOff)
+            snprintf(msg, sizeof(msg), "已关闭选中 %d 名单位的自动开技", found);
+        else if (isAutoTog)
+            snprintf(msg, sizeof(msg), "已切换选中 %d 名单位自动开技（当前开启 %d 名）", found, onN);
+        else
+            snprintf(msg, sizeof(msg), "选中开技：已触发 %d / %d 名单位", trigN, found);
+        SetSbMsg(msg);
+        Log("[sb] 批量%s found=%d trig=%d on=%d", req.action, found, trigN, onN);
+        return;
+    }
+
+    // 单单位操作
+    void *u = FindUnitByUid(req.uid);
+    if (!u || !SInherits(u, g_kChar))
+    {
+        SetSbMsg("开技失败：未找到对应我方干员");
+        return;
+    }
+    char id[48] = { 0 }, nm[64] = { 0 };
+    ReadEntityName(u, id, sizeof(id), nm, sizeof(nm), false);
+    const char *label = nm[0] ? nm : id;
+
+    if (!strcmp(req.action, "auto_on") || !strcmp(req.action, "auto_off") || !strcmp(req.action, "auto_toggle"))
+    {
+        int mode = !strcmp(req.action, "auto_on") ? 1 : (!strcmp(req.action, "auto_off") ? 0 : -1);
+        bool on = SbUnitAutoSkSet(req.uid, mode);
+        if (on)
+        {
+            char why[64] = { 0 };
+            bool nowTrig = TryTriggerUnitSkill(u, pSide, why, sizeof(why));
+            char msg[128];
+            snprintf(msg, sizeof(msg), "%s 已开启指定自动开技%s", label, nowTrig ? "（已立即释放）" : "");
+            SetSbMsg(msg);
+        }
+        else
+        {
+            char msg[128];
+            snprintf(msg, sizeof(msg), "%s 已关闭指定自动开技", label);
+            SetSbMsg(msg);
+        }
+        Log("[sb] 指定自动开技 uid=%u (%s) -> %d", req.uid, label, on ? 1 : 0);
+        return;
+    }
+
+    char why[80] = { 0 };
+    bool ok = TryTriggerUnitSkill(u, pSide, why, sizeof(why));
+    char msg[160];
+    if (ok) snprintf(msg, sizeof(msg), "%s 已开启技能", label);
+    else    snprintf(msg, sizeof(msg), "%s 无法开技：%s", label, why[0] ? why : "未就绪");
+    SetSbMsg(msg);
+    Log("[sb] 指定开技 uid=%u (%s) ok=%d (%s)", req.uid, label, ok ? 1 : 0, why);
+}
+
 static void ExecuteDuelTeamReqOnGameThread(const SbDuelTeamReq &req)
 {
     void *u = FindUnitByUid(req.uid);
@@ -3880,6 +4099,7 @@ static void ExecuteDuelActReqOnGameThread(const SbDuelActReq &req)
         }
 
         InterlockedExchange(&g_duelPhase, 1);
+        InterlockedIncrement(&g_duelAuraEpoch);
         SbLock();
         g_dpsN = 0;
         memset(g_dps, 0, sizeof(g_dps));
@@ -3900,6 +4120,7 @@ static void ExecuteDuelActReqOnGameThread(const SbDuelActReq &req)
     else if (!strcmp(req.action, "prep"))
     {
         InterlockedExchange(&g_duelPhase, 0);
+        InterlockedIncrement(&g_duelAuraEpoch);
         for (int i = 0; i < cn; ++i)
             if (GetUnitDuelFaction(chars[i]) > 0) ApplyDuelPrepBuff(chars[i], true);
         SetSbMsg("已切换为备战停火（可调整阵营或自定义四维）");
@@ -4263,6 +4484,14 @@ static void MaintainDuelLoop()
             else { ++fAlive[0]; ++bAlive; }
         }
 
+        // 沙盘指定单单位自动开技（无论是否开启斗蛐蛐，均对被勾选的单位自动释放就绪技能）
+        if (SbUnitAutoSkGet(EntityUid(u)))
+        {
+            uint32_t uid = EntityUid(u);
+            if (DuelAutoCdReady(uid, cur))
+                TryTriggerUnitSkill(u, pSide, nullptr, 0);
+        }
+
         if (!g_duelOn || fac == 0) continue;
 
         if (g_duelPhase == 0)
@@ -4409,6 +4638,9 @@ static void FinishDeployRuntimeChar()
                     void *ia[1] = { deckMods };
                     ir::Invoke(g_mCharCardInit, charCard, ia);
                 }
+                // 控制台部署不占用编队部署上限（避免被关卡部署位卡住或挤占正常编队名额）
+                *(unsigned char *)((char *)charCard + 0xB0) = 1; // m_dontOccupyDeployCnt
+                *(unsigned char *)((char *)charCard + 0xB1) = 1; // m_dontOccupyMaxDeployCnt
                 bcdUid = *(const uint32_t *)((const char *)g_pendCharBcd + 0x6C);
                 if (bcdUid && SObjReadable(cardMap))
                 {
@@ -4453,9 +4685,11 @@ static void FinishDeployRuntimeChar()
                     if (!tokUid && eu) tokUid = eu;
                 }
 
+                // spawnManually=true（触发维什戴尔/缄默德克萨斯/麒麟夜刀等部署即触发天赋）
+                // freely=true（免扣费） + dontUpdateState=false（执行 Card.Draw 与 _TryGetToken -> TokenCard.OnHostSpawned）
                 void *sa[12] = {
-                    charCard, &dir, tile, &bFalse, &bFalse, &bTrue, &ch,
-                    &bTrue, &bTrue, &bTrue, &bFalse, &bTrue
+                    charCard, &dir, tile, &bFalse, &bTrue, &bTrue, &ch,
+                    &bTrue, &bTrue, &bTrue, &bFalse, &bFalse
                 };
                 bool spOk = UnboxBoolVal(ir::Invoke(g_mDeckSpawnCard, deck, sa));
                 if (spOk && SObjReadable(ch)) usedDeckSpawn = true;
@@ -4693,10 +4927,13 @@ static void ExecuteDeployCharReqOnGameThread(const SbDeployCharReq &req)
     }
     if (SObjReadable(tokBcd))
     {
-        // 防御性宿主绑定：确保动态构造的 TokenData 具备完整的宿主关联，避免 Deck._TryGetToken 跳过
+        // 双向宿主<->召唤物 UID 绑定：BattleDataConverter._ConvertToTokenData 只写 tokBcd->host，
+        // 真正把 bcd.tokenOrHostUniqueId (+0xA0) 写成 tokUid 的是 ConvertToBattlePlayerData；
+        // 漏写会导致 Deck.SpawnTokenFreely / SpawnTokenInCharacterRangeById 读到 0 直接跳过（如维什戴尔魂灵之影）！
         if (SObjReadable(bcd))
         {
             const uint32_t hostUid = *(const uint32_t *)((const char *)bcd + 0x6C);
+            const uint32_t tokUidNew = *(const uint32_t *)((const char *)tokBcd + 0x6C);
             if (hostUid)
             {
                 if (*(const unsigned char *)((const char *)tokBcd + 0x90) == 0)
@@ -4707,11 +4944,89 @@ static void ExecuteDeployCharReqOnGameThread(const SbDeployCharReq &req)
                     *(uint32_t *)((char *)tokBcd + 0xA0) = hostUid;            // tokenOrHostUniqueId
                 if (*(const int *)((const char *)tokBcd + 0xA4) <= 0)
                     *(int *)((char *)tokBcd + 0xA4) = 5;                       // tokenInitialCnt
-                Log("[sb] 召唤物宿主绑定 char=%s hostUid=%u", req.charId, hostUid);
+                if (tokUidNew != 0)
+                {
+                    if (!SObjReadable(*(Il2CppString **)((const char *)bcd + 0x98)))
+                    {
+                        Il2CppString *tkStr = *(Il2CppString **)((const char *)tokBcd + 0x10);
+                        if (SObjReadable(tkStr)) *(void **)((char *)bcd + 0x98) = (void *)tkStr;
+                    }
+                    *(uint32_t *)((char *)bcd + 0xA0) = tokUidNew;             // ★ 补齐宿主 -> 召唤物 UID 映射
+                }
+                Log("[sb] 召唤物双向绑定 char=%s hostUid=%u <-> tokUid=%u", req.charId, hostUid, tokUidNew);
             }
         }
         g_pendCharTokBcd = tokBcd;
         g_pendCharTokBcdPin = ArkGcPin(tokBcd);
+    }
+
+    // 扫描 CharacterData.displayTokenDict (+0xF0)：
+    // 1) 为拥有多个/技能专属召唤物（如白铁/令/缪尔赛思等）的干员预加载全部伴生召唤物预制体
+    // 2) 若主 tokBcd 为空但 displayTokenDict 非空，兜底构造并双向绑定
+    char dispTokKeys[8][64];
+    int dispTokN = 0;
+    {
+        void *dtd = *(void **)((const char *)cdata + 0xF0); // CharacterData.displayTokenDict
+        if (SObjReadable(dtd))
+        {
+            Il2CppClass *kDict = *(Il2CppClass **)dtd;
+            size_t offEnt = SFieldOff(kDict, "_entries", 0x18);
+            if (offEnt == 0x18) offEnt = SFieldOff(kDict, "entries", 0x18);
+            size_t offCnt = SFieldOff(kDict, "_count", 0x20);
+            if (offCnt == 0x20) offCnt = SFieldOff(kDict, "count", 0x20);
+            void *entries = *(void **)((const char *)dtd + offEnt);
+            int   count   = *(const int *)((const char *)dtd + offCnt);
+            if (SObjReadable(entries) && count > 0)
+            {
+                int stride = api.il2cpp_array_element_size ? api.il2cpp_array_element_size(*(Il2CppClass **)entries) : 24;
+                if (stride < 16) stride = 24;
+                const char *base = (const char *)entries + 0x20;
+                for (int di = 0; di < count && di < 32 && dispTokN < 8; ++di)
+                {
+                    const char *ent = base + (size_t)di * (size_t)stride;
+                    if (*(const int *)ent < 0) continue;
+                    Il2CppString *ks = *(Il2CppString **)(ent + 0x08);
+                    if (!SObjReadable(ks)) continue;
+                    char kb[64] = { 0 };
+                    SCsToUtf8(ks, kb, sizeof(kb));
+                    if (!kb[0]) continue;
+                    bool dup = false;
+                    for (int j = 0; j < dispTokN; ++j) if (!strcmp(dispTokKeys[j], kb)) { dup = true; break; }
+                    if (!dup) snprintf(dispTokKeys[dispTokN++], 64, "%s", kb);
+                }
+            }
+        }
+        if (SObjReadable(bcd) && !SObjReadable(tokBcd) && dispTokN > 0 && g_mBdcConvInternal)
+        {
+            const uint32_t hostUid = *(const uint32_t *)((const char *)bcd + 0x6C);
+            Il2CppString *tks = SNewStr(dispTokKeys[0]);
+            if (tks && hostUid)
+            {
+                bool bTrue = true, bFalse2 = false;
+                void *ca8[8] = { tks, adv, &bTrue, &bFalse2, nullptr, &bTrue, &pSide, SObjReadable(levelData) ? levelData : nullptr };
+                Il2CppObject *tb = ir::Invoke(g_mBdcConvInternal, nullptr, ca8);
+                if (SObjReadable(tb))
+                {
+                    *(unsigned char *)((char *)tb + 0x90) = 1;
+                    Il2CppString *hk = *(Il2CppString **)((const char *)bcd + 0x10);
+                    *(void **)((char *)tb + 0x98) = (void *)hk;
+                    *(uint32_t *)((char *)tb + 0xA0) = hostUid;
+                    if (*(const int *)((const char *)tb + 0xA4) <= 0) *(int *)((char *)tb + 0xA4) = 5;
+                    const uint32_t tUid = *(const uint32_t *)((const char *)tb + 0x6C);
+                    if (tUid)
+                    {
+                        Il2CppString *tk2 = *(Il2CppString **)((const char *)tb + 0x10);
+                        *(void **)((char *)bcd + 0x98) = (void *)tk2;
+                        *(uint32_t *)((char *)bcd + 0xA0) = tUid;
+                    }
+                    tokBcd = tb;
+                    g_pendCharTokBcd = tb;
+                    g_pendCharTokBcdPin = ArkGcPin(tb);
+                    Log("[sb] displayTokenDict 兜底召唤物绑定 char=%s tok=%s hostUid=%u <-> tokUid=%u",
+                        req.charId, dispTokKeys[0], hostUid, tUid);
+                }
+            }
+        }
     }
 
     // 同步应用「干员改装」里的跨干员技能缝合（含缝合技能伴生召唤物）
@@ -4887,6 +5202,11 @@ static void ExecuteDeployCharReqOnGameThread(const SbDeployCharReq &req)
     }
     if (g_mTokResPath)
     {
+        for (int i = 0; i < dispTokN; ++i)
+        {
+            Il2CppString *ts = SNewStr(dispTokKeys[i]);
+            if (ts) { void *a1[1] = { ts }; pushPath(ir::Invoke(g_mTokResPath, nullptr, a1)); }
+        }
         for (int i = 0; i < talTokN; ++i)
         {
             Il2CppString *ts = SNewStr(talTokKeys[i]);
@@ -4971,11 +5291,7 @@ static uint32_t SampleUnitFlags(void *u, bool isEnemy)
             if (v && *v != 0) fl |= (1u << 2);
         }
     }
-    uint32_t uid = EntityUid(u);
-    if (!isEnemy && (g_allAllyTrueDmg || UidListHas(g_trueDmgUids, g_trueDmgN, uid)))
-        fl |= (1u << 5);
-    if (isEnemy && (g_stripAllEnemy || UidListHas(g_stripDrUids, g_stripDrN, uid)))
-        fl |= (1u << 6);
+    (void)isEnemy;
     return fl;
 }
 
@@ -5367,12 +5683,9 @@ void ArkSandboxReady()
 
         g_mGetMaxHp      = SFindMethod(g_kEntity, "get_maxHp", 0);
         g_mGetSp         = SFindMethod(g_kEntity, "get_sp", 0);
-        g_mSetEs         = SFindMethod(g_kEntity, "set_es", 1);
         g_mSuicide       = SFindMethod(g_kEntity, "Suicide", 2);
         g_mAddBuff       = SFindMethod(g_kEntity, "AddBuff", 7);
         g_mRemoveBuff    = SFindMethod(g_kEntity, "RemoveBuff", 1);
-        g_mRmAbFlag      = SFindMethod(g_kEntity, "RemoveAllBuffsWithCertainAbnormalFlag", 1);
-        g_mRmAbCombo     = SFindMethod(g_kEntity, "RemoveAllBuffsWithCertainAbnormalCombo", 1);
         g_mSetHpDirectly     = SFindMethod(g_kEntity, "SetHpDirectly", 1);
         g_mEntitySetDir            = SFindMethod(g_kEntity, "set_direction", 1);
         g_mEntitySwitchSide        = SFindMethod(g_kEntity, "SwitchSide", 1);
@@ -5589,9 +5902,6 @@ void ArkSandboxReady()
     if (g_kBc)     hookM(SFindMethod(g_kBc, "OnTick", 0), 0x662D60, (void *)DetourOnTick, &g_origOnTick);
     if (g_kEntity) hookM(SFindMethod(g_kEntity, "ApplyModifier", 2), 0x733590, (void *)DetourApplyModifier, &g_origApplyMod);
 
-    Il2CppClass *kf = SFindClass("Torappu.Battle.BattleFormula", "Torappu.Battle", "BattleFormula");
-    if (kf) hookM(SFindMethod(kf, "CalculateDamage", 5), 0x6B9EA0, (void *)DetourCalcDmg5, &g_origCalcDmg5);
-
     g_kRangeSelector  = SFindClass("Torappu.Battle.RangeSelector", "Torappu.Battle", "RangeSelector");
     g_kTargetSelector = SFindClass("Torappu.Battle.TargetSelector", "Torappu.Battle", "TargetSelector");
     if (g_kRangeSelector)
@@ -5636,18 +5946,33 @@ void ArkSandboxReady()
         hookM(kHpSlider ? SFindMethod(kHpSlider, "UpdatePlugin", 0) : nullptr, 0x138FA50, (void *)DetourCharHpUpdate, &g_origCharHpUpdate);
     }
 
+    if (Il2CppClass *kMove = SFindClass("Torappu.Battle.BasicMovement", "Torappu.Battle", "BasicMovement"))
+        g_mMoveIsAdj = SFindMethod(kMove, "get_movementAdjustable", 0);
+    if (Il2CppClass *kProj = SFindClass("Torappu.Battle.Projectile", "Torappu.Battle", "Projectile"))
+    {
+        MethodInfo *mSrc = SFindMethod(kProj, "get_source", 0);
+        if (mSrc && *(void **)mSrc) g_fnProjGetSource = *(void **)mSrc;
+    }
     if (ga)
     {
+        if (!g_fnProjGetSource)   g_fnProjGetSource   = (void *)((char *)ga + 0x972FC0);
+        if (!g_fnAbilityGetOwner) g_fnAbilityGetOwner = (void *)((char *)ga + 0x60DFD0);
+        if (!g_fnGetLayerMask)    g_fnGetLayerMask    = (void *)((char *)ga + 0xB6F760);
+        if (!g_fnBehGetEnabled)   g_fnBehGetEnabled   = (void *)((char *)ga + 0x6ECCEC0);
+        if (!g_fnBehSetEnabled)   g_fnBehSetEnabled   = (void *)((char *)ga + 0x6ECCF40);
         g_fnSnapGetEntity = (void *)((char *)ga + 0x109D720);
         g_fnModGetSource  = (void *)((char *)ga + 0x9559C0);
         if (!g_origDealWaveNext)     g_origDealWaveNext     = il2cpp::hook::Detour((void *)((char *)ga + 0x9BFB80),  (void *)DetourDealWaveMoveNext);
         if (!g_origDoSpawnNext)      g_origDoSpawnNext      = il2cpp::hook::Detour((void *)((char *)ga + 0x9C2340),  (void *)DetourDoSpawnMoveNext);
         if (!g_origIfDmgTargetSide)  g_origIfDmgTargetSide  = il2cpp::hook::Detour((void *)((char *)ga + 0x1219000), (void *)DetourIfDamageTargetSide);
+        if (!g_origIfTargetExec)     g_origIfTargetExec     = il2cpp::hook::Detour((void *)((char *)ga + 0x121AAE0), (void *)DetourIfTargetExec);
+        if (!g_origIfTargetSideExec) g_origIfTargetSideExec = il2cpp::hook::Detour((void *)((char *)ga + 0x121A920), (void *)DetourIfTargetSideExec);
         if (!g_origApplyElemPreproc) g_origApplyElemPreproc = il2cpp::hook::Detour((void *)((char *)ga + 0x116BCD0), (void *)DetourApplyElemPreproc);
         if (!g_origSelTrigValidate)  g_origSelTrigValidate  = il2cpp::hook::Detour((void *)((char *)ga + 0xADAD00),  (void *)DetourSelTrigValidate);
         if (!g_origRangedSelTrigVal) g_origRangedSelTrigVal = il2cpp::hook::Detour((void *)((char *)ga + 0xAD8380),  (void *)DetourRangedSelTrigVal);
         if (!g_origSelTrigHidden)    g_origSelTrigHidden    = il2cpp::hook::Detour((void *)((char *)ga + 0xADADE0),  (void *)DetourSelTrigHidden);
         if (!g_origProjValSetData)   g_origProjValSetData   = il2cpp::hook::Detour((void *)((char *)ga + 0xAD7F30),  (void *)DetourProjValSetData);
+        if (!g_origProjValVerify)    g_origProjValVerify    = il2cpp::hook::Detour((void *)((char *)ga + 0xAD7FD0),  (void *)DetourProjValVerify);
 
         if (!g_origUmGetById)        g_origUmGetById        = il2cpp::hook::Detour((void *)((char *)ga + 0xB3D190),  (void *)DetourUmGetById);
         if (!g_origUmGetFirstByUid)  g_origUmGetFirstByUid  = il2cpp::hook::Detour((void *)((char *)ga + 0xB3DA40),  (void *)DetourUmGetFirstByUid);
@@ -5658,14 +5983,18 @@ void ArkSandboxReady()
 
         if (!g_origInvDmgExec)       g_origInvDmgExec       = il2cpp::hook::Detour((void *)((char *)ga + 0x1161010), (void *)DetourInvDmgExec);
         if (!g_origGbIsTargetSide)   g_origGbIsTargetSide   = il2cpp::hook::Detour((void *)((char *)ga + 0x78B9B0),  (void *)DetourGbIsTargetSide);
+        if (!g_origGbOnTick)         g_origGbOnTick         = il2cpp::hook::Detour((void *)((char *)ga + 0x78B4C0),  (void *)DetourGbOnTick);
+        if (!g_origAuraOnTick)       g_origAuraOnTick       = il2cpp::hook::Detour((void *)((char *)ga + 0xFC5440),  (void *)DetourAuraOnTick);
+        if (!g_origGlobalAuraOnTick) g_origGlobalAuraOnTick = il2cpp::hook::Detour((void *)((char *)ga + 0xFDB720),  (void *)DetourGlobalAuraOnTick);
         if (!g_origAdvProjReset)     g_origAdvProjReset     = il2cpp::hook::Detour((void *)((char *)ga + 0xA82F70),  (void *)DetourAdvProjReset);
+        if (!g_origAdvProjValidate)  g_origAdvProjValidate  = il2cpp::hook::Detour((void *)((char *)ga + 0xA830E0),  (void *)DetourAdvProjValidate);
         if (!g_origSpawnMultiSide)   g_origSpawnMultiSide   = il2cpp::hook::Detour((void *)((char *)ga + 0x11E56C0), (void *)DetourSpawnMultiSide);
         if (!g_origSpawnTileSide)    g_origSpawnTileSide    = il2cpp::hook::Detour((void *)((char *)ga + 0x1291EB0), (void *)DetourSpawnTileSide);
         if (!g_origWangSortCmp)      g_origWangSortCmp      = il2cpp::hook::Detour((void *)((char *)ga + 0xAB0910),  (void *)DetourWangSortCmp);
     }
 
-    Log("[sb] 就绪 hooks=(onTick=%p applyMod=%p calcDmg=%p range=%p tsVal=%p tsVal6=%p toInit=%p verify=%p verifyNoSide=%p verifyAdv=%p ifSide=%p elemPre=%p selTr=%p projVal=%p born=%p respawn=%p) deck=(%p card=%p tok=%p get=%p sp=%p)",
-        g_origOnTick, g_origApplyMod, g_origCalcDmg5,
+    Log("[sb] 就绪 hooks=(onTick=%p applyMod=%p range=%p tsVal=%p tsVal6=%p toInit=%p verify=%p verifyNoSide=%p verifyAdv=%p ifSide=%p elemPre=%p selTr=%p projVal=%p born=%p respawn=%p) deck=(%p card=%p tok=%p get=%p sp=%p)",
+        g_origOnTick, g_origApplyMod,
         g_origRangeFindTargets, g_origTsValidate, g_origTsValidateStatic,
         g_origTargetOptionsInit, g_origTargetVerify, g_origTargetVerifyNoSide, g_origTargetVerifyAdv,
         g_origIfDmgTargetSide, g_origApplyElemPreproc, g_origSelTrigValidate, g_origProjValSetData,
@@ -5732,16 +6061,10 @@ void ArkSandboxPump()
         SbDuelActReq req = g_duelActReq;
         ExecuteDuelActReqOnGameThread(req);
     }
-
-    if (safe && InterlockedExchange(&g_buffReq.pending, 0))
+    if (safe && InterlockedExchange(&g_castSkillReq.pending, 0))
     {
-        SbBuffReq req = g_buffReq;
-        ExecuteBuffReqOnGameThread(req);
-    }
-    if (safe && InterlockedExchange(&g_stripReq.pending, 0))
-    {
-        SbStripReq req = g_stripReq;
-        ExecuteStripReqOnGameThread(req);
+        SbCastSkillReq req = g_castSkillReq;
+        ExecuteCastSkillReqOnGameThread(req);
     }
 
     if (safe)
@@ -5782,11 +6105,11 @@ int ArkWebSbStateJson(int includeTiles, char *out, int cap)
     int o = 0;
     o += snprintf(out + o, (size_t)(cap - o),
         "{\"live\":%d,\"freeze\":%d,\"wavePaused\":%d,\"tick\":%u,"
-        "\"allTrueDmg\":%d,\"stripAll\":%d,\"stripPersist\":%d,\"msg\":\"%s\","
+        "\"msg\":\"%s\","
         "\"duel\":{\"on\":%d,\"phase\":%d,\"hpMul\":%.2f,\"initSp\":%d,\"autoSk\":%d,\"blue\":%d,\"red\":%d,\"f1\":%d,\"f2\":%d,\"f3\":%d,\"f4\":%d},"
         "\"map\":{\"w\":%d,\"h\":%d",
         live ? 1 : 0, g_stepFreeze ? 1 : 0, g_wavePaused ? 1 : 0, curTick,
-        g_allAllyTrueDmg ? 1 : 0, g_stripAllEnemy ? 1 : 0, g_stripPersistAll ? 1 : 0, emsg,
+        emsg,
         g_duelOn ? 1 : 0, g_duelPhase ? 1 : 0, g_duelHpMul, g_duelInitSpPct,
         (int)(InterlockedCompareExchange(&g_duelAutoSkill, 0, 0) & 0x1F),
         g_duelBlueAlive, g_duelRedAlive, g_duelFacAlive[1], g_duelFacAlive[2], g_duelFacAlive[3], g_duelFacAlive[4],
@@ -5812,12 +6135,13 @@ int ArkWebSbStateJson(int includeTiles, char *out, int cap)
         char ek[96], enm[128];
         SJsonEsc(ek, sizeof(ek), u.key);
         SJsonEsc(enm, sizeof(enm), u.name);
+        int autoSk = SbUnitAutoSkGetLocked(u.uid) ? 1 : 0;
         o += snprintf(out + o, (size_t)(cap - o),
-            "%s{\"uid\":%u,\"ch\":%d,\"en\":%d,\"tok\":%d,\"dum\":%d,\"dir\":%d,\"fac\":%d,"
+            "%s{\"uid\":%u,\"ch\":%d,\"en\":%d,\"tok\":%d,\"dum\":%d,\"dir\":%d,\"fac\":%d,\"autoSk\":%d,"
             "\"r\":%d,\"c\":%d,\"x\":%.2f,\"y\":%.2f,"
             "\"hp\":%.0f,\"mhp\":%.0f,\"es\":%.0f,\"sp\":%.1f,\"msp\":%.0f,"
             "\"atk\":%d,\"def\":%d,\"res\":%d,\"fl\":%u,\"k\":\"%s\",\"n\":\"%s\"}",
-            i ? "," : "", u.uid, (int)u.isChar, (int)u.isEnemy, (int)u.isToken, (int)u.isDummy, (int)u.dir, (int)u.faction,
+            i ? "," : "", u.uid, (int)u.isChar, (int)u.isEnemy, (int)u.isToken, (int)u.isDummy, (int)u.dir, (int)u.faction, autoSk,
             u.row, u.col, u.x, u.y, u.hp, u.maxHp, u.es, u.sp, u.maxSp,
             u.atkVal, u.defVal, u.resVal, u.flags, ek, enm);
     }
@@ -5910,26 +6234,6 @@ int ArkWebSbDpsReset(char *out, int cap)
     return ArkWebSbStateJson(0, out, cap);
 }
 
-int ArkWebSbBuff(const char *target, const char *tag, float val, float dur, char *out, int cap)
-{
-    if (!target || !target[0] || !tag || !tag[0]) return ArkWebSbStateJson(0, out, cap);
-    snprintf(g_buffReq.target, sizeof(g_buffReq.target), "%s", target);
-    snprintf(g_buffReq.tag, sizeof(g_buffReq.tag), "%s", tag);
-    g_buffReq.val = val;
-    g_buffReq.dur = dur;
-    InterlockedExchange(&g_buffReq.pending, 1);
-    return ArkWebSbStateJson(0, out, cap);
-}
-
-int ArkWebSbStrip(const char *target, int zeroDef, int persist, char *out, int cap)
-{
-    snprintf(g_stripReq.target, sizeof(g_stripReq.target), "%s", (target && target[0]) ? target : "all_enemy");
-    g_stripReq.zeroDef = zeroDef ? 1 : 0;
-    g_stripReq.persist = persist ? 1 : 0;
-    InterlockedExchange(&g_stripReq.pending, 1);
-    return ArkWebSbStateJson(0, out, cap);
-}
-
 int ArkWebSbDuelCfg(int on, int phase, float hpMul, int initSpPct, int autoSkill, char *out, int cap)
 {
     const LONG seq = SbMsgSeqNow();
@@ -6005,5 +6309,41 @@ int ArkWebSbDeployChar(const char *charId, int phase, int level, int pot, int sk
     g_deployCharReq.team     = (team >= 0 && team <= 4) ? team : 0;
     SetSbMsg("正在按指定练度构建并部署干员…");
     InterlockedExchange(&g_deployCharReq.pending, 1);
+    return ArkWebSbStateJson(0, out, cap);
+}
+
+int ArkWebSbCastSkill(uint32_t uid, const char *uidsCsv, const char *action, char *out, int cap)
+{
+    const char *act = (action && action[0]) ? action : "cast";
+    uint32_t parsed[64];
+    int pn = 0;
+    if (uidsCsv && uidsCsv[0])
+    {
+        const char *p = uidsCsv;
+        while (*p && pn < 64)
+        {
+            while (*p && (*p == ',' || *p == ' ' || *p == ';')) ++p;
+            if (!*p) break;
+            char *endp = nullptr;
+            unsigned long v = strtoul(p, &endp, 10);
+            if (endp == p) { ++p; continue; }
+            if (v != 0) parsed[pn++] = (uint32_t)v;
+            p = endp;
+        }
+    }
+    const bool isGlobal = (!strcmp(act, "auto_clear") || !strcmp(act, "cast_all") || !strcmp(act, "auto_all_on"));
+    if (!isGlobal && !uid && pn == 0)
+    {
+        SetSbMsg("请先勾选至少一名我方干员");
+        return ArkWebSbStateJson(0, out, cap);
+    }
+    const LONG seq = SbMsgSeqNow();
+    g_castSkillReq.uid = uid;
+    g_castSkillReq.uidCount = pn;
+    for (int i = 0; i < pn; ++i) g_castSkillReq.uids[i] = parsed[i];
+    snprintf(g_castSkillReq.action, sizeof(g_castSkillReq.action), "%s", act);
+    InterlockedExchange(&g_castSkillReq.pending, 1);
+    if (!SbWaitMsgSeq(seq, 350))
+        SetSbMsg("开技指令已排队，将在下一战斗帧执行（若已暂停请先取消暂停）");
     return ArkWebSbStateJson(0, out, cap);
 }

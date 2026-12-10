@@ -730,28 +730,6 @@ static void HandleRequest(SOCKET s, const char *method, const char *path, const 
         Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
         return;
     }
-    if (!strcmp(path, "/api/sb/buff"))
-    {
-        char tgt[32] = { 0 }, tag[24] = { 0 }, vs[16] = { 0 }, ds[16] = { 0 };
-        if (!GetParam(body, "target", tgt, sizeof(tgt))) GetParam(query, "target", tgt, sizeof(tgt));
-        if (!GetParam(body, "tag", tag, sizeof(tag)))    GetParam(query, "tag", tag, sizeof(tag));
-        if (!GetParam(body, "val", vs, sizeof(vs)))      GetParam(query, "val", vs, sizeof(vs));
-        if (!GetParam(body, "dur", ds, sizeof(ds)))      GetParam(query, "dur", ds, sizeof(ds));
-        const int n = ArkWebSbBuff(tgt, tag, vs[0] ? (float)atof(vs) : 1.0f,
-                                   ds[0] ? (float)atof(ds) : 0.0f, big, WEB_JSON_MAX);
-        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
-        return;
-    }
-    if (!strcmp(path, "/api/sb/strip"))
-    {
-        char tgt[32] = { 0 }, zd[8] = { 0 }, ps[8] = { 0 };
-        if (!GetParam(body, "target", tgt, sizeof(tgt))) GetParam(query, "target", tgt, sizeof(tgt));
-        if (!GetParam(body, "zeroDef", zd, sizeof(zd)))  GetParam(query, "zeroDef", zd, sizeof(zd));
-        if (!GetParam(body, "persist", ps, sizeof(ps)))  GetParam(query, "persist", ps, sizeof(ps));
-        const int n = ArkWebSbStrip(tgt, zd[0] ? atoi(zd) : 0, ps[0] ? atoi(ps) : 1, big, WEB_JSON_MAX);
-        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
-        return;
-    }
     if (!strcmp(path, "/api/sb/duel_cfg"))
     {
         auto optInt = [&](const char *k, int def) -> int {
@@ -817,6 +795,17 @@ static void HandleRequest(SOCKET s, const char *method, const char *path, const 
                                          optInt("skill", 2), optInt("skillLvl", 10),
                                          optInt("row", 2), optInt("col", 4), optInt("dir", 1),
                                          optInt("team", 0), sk, eq, optInt("equipLv", 0), big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/sb/cast_skill"))
+    {
+        char us[24] = { 0 }, uids[512] = { 0 }, act[24] = { 0 };
+        if (!GetParam(body, "uid", us, sizeof(us)))       GetParam(query, "uid", us, sizeof(us));
+        if (!GetParam(body, "uids", uids, sizeof(uids)))  GetParam(query, "uids", uids, sizeof(uids));
+        if (!GetParam(body, "action", act, sizeof(act)))  GetParam(query, "action", act, sizeof(act));
+        uint32_t uid = us[0] ? (uint32_t)strtoul(us, nullptr, 10) : 0u;
+        const int n = ArkWebSbCastSkill(uid, uids, act, big, WEB_JSON_MAX);
         Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
         return;
     }

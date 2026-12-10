@@ -31,6 +31,9 @@ volatile LONG g_infCard = 0;      // 无限卡牌
 volatile LONG g_zeroCost = 0;     // 无限费用
 volatile LONG g_noRedeploy = 0;   // 无再部署时间
 volatile LONG g_anyDeploy = 0;    // 不限部署位置（地图任意地块可部署）
+volatile LONG g_autoSkill = 0;    // 自动开技能（我方干员满技力自动释放手动技能）
+volatile LONG g_enemyHpNum = 0;   // 怪物血条显示具体数值（123/123）
+volatile LONG g_redeployFlushReq = 0; // 开启无再部署时立刻结束正在冷却的卡牌
 volatile LONG g_atkOn = 0, g_defOn = 0, g_resOn = 0, g_speedOn = 0;
 volatile LONG g_aspdOn = 0;                                   // 攻速倍率
 float g_atkMul = 1.0f, g_defMul = 1.0f, g_resVal = -1.0f, g_speed = 1.0f;
@@ -100,6 +103,63 @@ MethodInfo *g_mUnityTs = nullptr;
 static void (*g_fnUnitySetTs)(float) = nullptr;
 MethodInfo *g_mLsPlayerChar = nullptr;      // Character.get_isPlayerCharacter —— 真正区分敌我
 MethodInfo *g_mLsToken = nullptr;           // Character.get_isToken —— 装置/召唤物
+
+// 自动开技能句柄（与 sandbox_lab 同源接口）
+static MethodInfo *g_mBcGetUnitMgr = nullptr;
+static size_t      g_offBcPlayerSide = 0x18;
+static size_t      g_offUmChars = 0x18;
+static size_t      g_offUmTypChars = 0x38;
+static size_t      g_offEntMaxSp = 0x178;
+static MethodInfo *g_mCharHasSkill = nullptr;
+static MethodInfo *g_mCharIsInSkill = nullptr;
+static MethodInfo *g_mCharGetSkill = nullptr;
+static MethodInfo *g_mCharOpTrigSkill = nullptr;
+static MethodInfo *g_mCharRemoteTrig = nullptr;
+static MethodInfo *g_mSkillIsOpTrig = nullptr;
+static uint32_t    g_autoSkCdUid[64] = { 0 };
+static DWORD       g_autoSkCdTick[64] = { 0 };
+static int         g_autoSkCdCur = 0;
+
+// 怪物血条显数字句柄（利用原版 UITextSlider 内置 A_SLASH_B 模式）
+static Il2CppClass *g_kEnemyHpSlider = nullptr;
+static void        *g_origEnemyHpUpdate = nullptr;
+static Il2CppClass *g_kUnityObj = nullptr;
+static Il2CppClass *g_kUnityGo = nullptr;
+static Il2CppClass *g_kUnityComp = nullptr;
+static Il2CppClass *g_kUnityTf = nullptr;
+static Il2CppClass *g_kUnityRectTf = nullptr;
+static Il2CppClass *g_kUnityFont = nullptr;
+static Il2CppClass *g_kUnityRes = nullptr;
+static Il2CppClass *g_kUiText = nullptr;
+static Il2CppClass *g_kUiShadow = nullptr;
+static MethodInfo  *g_mGoCtorStr = nullptr;
+static MethodInfo  *g_mGoAddComp = nullptr;
+static MethodInfo  *g_mGoSetActive = nullptr;
+static MethodInfo  *g_mGoGetActiveSelf = nullptr;
+static MethodInfo  *g_mGoGetTf = nullptr;
+static MethodInfo  *g_mCompGetTf = nullptr;
+static MethodInfo  *g_mCompGetGo = nullptr;
+static MethodInfo  *g_mTfSetParent = nullptr;
+static MethodInfo  *g_mTfSetLocalScale = nullptr;
+static MethodInfo  *g_mRtSetAnchorMin = nullptr;
+static MethodInfo  *g_mRtSetAnchorMax = nullptr;
+static MethodInfo  *g_mRtSetPivot = nullptr;
+static MethodInfo  *g_mRtSetAnchoredPos = nullptr;
+static MethodInfo  *g_mRtSetSizeDelta = nullptr;
+static MethodInfo  *g_mObjFindOfType = nullptr;
+static MethodInfo  *g_mResGetBuiltin = nullptr;
+static MethodInfo  *g_mTextGetFont = nullptr;
+static MethodInfo  *g_mTextSetFont = nullptr;
+static MethodInfo  *g_mTextSetFontSize = nullptr;
+static MethodInfo  *g_mTextSetAlign = nullptr;
+static MethodInfo  *g_mTextSetHOver = nullptr;
+static MethodInfo  *g_mTextSetVOver = nullptr;
+static MethodInfo  *g_mGraphicSetRay = nullptr;
+static MethodInfo  *g_mGraphicSetColor = nullptr;
+static MethodInfo  *g_mGraphicGetRt = nullptr;
+static MethodInfo  *g_mShadowSetColor = nullptr;
+static MethodInfo  *g_mShadowSetDist = nullptr;
+static void        *g_cachedUiFont = nullptr;
 
 void *g_origGetValue = nullptr, *g_origUndeadable = nullptr;
 void *g_origGetSp = nullptr, *g_origSetHp = nullptr, *g_origSetSp = nullptr;
@@ -538,7 +598,7 @@ void CfgPath()
 static bool IsOurRootKey(const char *k)
 {
     static const char *keys[] = {
-        "inv", "sp", "cards", "cost", "redeploy", "anyDeploy",
+        "inv", "sp", "cards", "cost", "redeploy", "anyDeploy", "autoSkill", "enemyHpNum",
         "atkOn", "atk", "defOn", "def", "resOn", "res",
         "speedOn", "speed", "aspdOn", "aspd", "atkAbs", "defAbs", "aspdAbs", "themeOn"
     };
@@ -610,8 +670,9 @@ void SaveSettings()
         fwrite(rootKeep, 1, ro, f);
         if (rootKeep[ro - 1] != '\n') fputc('\n', f);
     }
-    fprintf(f, "inv=%d\nsp=%d\ncards=%d\ncost=%d\nredeploy=%d\nanyDeploy=%d\n",
-            (int)g_inv, (int)g_infSp, (int)g_infCard, (int)g_zeroCost, (int)g_noRedeploy, (int)g_anyDeploy);
+    fprintf(f, "inv=%d\nsp=%d\ncards=%d\ncost=%d\nredeploy=%d\nanyDeploy=%d\nautoSkill=%d\nenemyHpNum=%d\n",
+            (int)g_inv, (int)g_infSp, (int)g_infCard, (int)g_zeroCost, (int)g_noRedeploy, (int)g_anyDeploy,
+            (int)g_autoSkill, (int)g_enemyHpNum);
     fprintf(f, "atkOn=%d\natk=%.2f\ndefOn=%d\ndef=%.2f\nresOn=%d\nres=%.1f\nspeedOn=%d\nspeed=%.2f\n",
             (int)g_atkOn, g_atkMul, (int)g_defOn, g_defMul, (int)g_resOn, g_resVal, (int)g_speedOn, g_speed);
     fprintf(f, "aspdOn=%d\naspd=%.2f\n", (int)g_aspdOn, g_aspdMul);
@@ -647,6 +708,8 @@ static int ParseSettingsFrom(const char *path)
         else if (!strcmp(k, "cost")) { g_zeroCost = v > 0.5f; ++got; }
         else if (!strcmp(k, "redeploy")) { g_noRedeploy = v > 0.5f; ++got; }
         else if (!strcmp(k, "anyDeploy")) { g_anyDeploy = v > 0.5f; ++got; }
+        else if (!strcmp(k, "autoSkill")) { g_autoSkill = v > 0.5f; ++got; }
+        else if (!strcmp(k, "enemyHpNum")) { g_enemyHpNum = v > 0.5f; ++got; }
         else if (!strcmp(k, "atkOn")) { g_atkOn = v > 0.5f; ++got; }
         else if (!strcmp(k, "atk")) { g_atkMul = v; ++got; }
         else if (!strcmp(k, "defOn")) { g_defOn = v > 0.5f; ++got; }
@@ -685,8 +748,9 @@ void LoadSettings()
         }
     }
 
-    Log("[bt] 配置载入：inv=%d sp=%d cards=%d cost=%d redeploy=%d anyDeploy=%d spd=%.2f theme=%d",
-        (int)g_inv, (int)g_infSp, (int)g_infCard, (int)g_zeroCost, (int)g_noRedeploy, (int)g_anyDeploy, g_speed, g_themeOn);
+    Log("[bt] 配置载入：inv=%d sp=%d cards=%d cost=%d redeploy=%d anyDeploy=%d autoSkill=%d enemyHpNum=%d spd=%.2f theme=%d",
+        (int)g_inv, (int)g_infSp, (int)g_infCard, (int)g_zeroCost, (int)g_noRedeploy, (int)g_anyDeploy,
+        (int)g_autoSkill, (int)g_enemyHpNum, g_speed, g_themeOn);
 }
 
 // ---------------------------------------------------------------- 钩子实现
@@ -943,13 +1007,14 @@ static void DetourBcSetTs(void *self, float v)
     orig(self, v);
 }
 
-// 无限卡牌（真·不删除）
+// 无限卡牌（真·不删除） & 无再部署时间（拦截 RESPAWNING=3 -> READY=1）
 static void DetourCardSetState(void *self, int v)
 {
     typedef void (*Fn)(void *, int);
     Fn orig = (Fn)g_origCardSetState;
     if (!orig) return;
     if (g_infCard && v != 1) { InterlockedIncrement(&g_cardHold); return; }
+    if (g_noRedeploy && v == 3) v = 1;
     orig(self, v);
 }
 
@@ -991,12 +1056,17 @@ static int DetourCardCost(void *self)
     return orig ? orig(self) : 0;
 }
 
-// 无再部署时间
+// 无再部署时间（仅对冷却中 state==3 的卡牌放行，避免误判已在场 state==2 的卡牌）
 static bool DetourCardReady(void *self)
 {
     typedef bool (*Fn)(void *);
     Fn orig = (Fn)g_origCardReady;
-    if (g_noRedeploy) return true;
+    if (g_noRedeploy && Plausible(self))
+    {
+        int st = 0;
+        if (BtMemReadable((const char *)self + 0x1C0, &st, sizeof(st)) && st == 3)
+            return true;
+    }
     return orig ? orig(self) : false;
 }
 
@@ -1038,20 +1108,23 @@ static bool DetourReadyNoCost(void *self)
 {
     typedef bool (*Fn)(void *);
     Fn orig = (Fn)g_origReadyNoCost;
-    if (g_noRedeploy) return true;
+    if (g_noRedeploy && Plausible(self))
+    {
+        int st = 0;
+        if (BtMemReadable((const char *)self + 0x1C0, &st, sizeof(st)) && st == 3)
+            return true;
+    }
     return orig ? orig(self) : false;
 }
 
-// ★ 2026-12-03 新增：Deck.Card.get_respawnValid() —— 这张卡是否还在再部署冷却里。
-//   之前只骗了 readyToSpawn / respawnRemainingTime，部署流程里还有一处按 respawnValid
-//   判「冷却中」的分支，所以开关打开也照样被拦住。
+// Deck.Card.get_respawnValid()：反汇编确认(0x705AB0) state != 3 时返回 true（可再部署），
+// state == 3 时查计时器。旧版写反成了 return false，导致开启开关后反而永远无法再部署！
 static bool DetourRespawnValid(void *self)
 {
     typedef bool (*Fn)(void *);
     Fn orig = (Fn)g_origRespawnValid;
-    const bool v = orig ? orig(self) : false;
-    if (g_noRedeploy) return false;
-    return v;
+    if (g_noRedeploy) return true;
+    return orig ? orig(self) : false;
 }
 
 // Deck.Card.get_respawnProgress() -> FP（Q32.32，1.0 = 冷却结束）
@@ -1343,6 +1416,371 @@ void RefillCards()
         if (state != 1) { const int s = 1; memcpy((char *)card + 0x1C0, &s, 4); ++n; }
     }
     if (n) InterlockedAdd(&g_cardReset, n);
+}
+
+// ---------------------------------------------------------------- 无再部署时间：立刻结束已在冷却中的卡牌
+static void FlushRespawningCards()
+{
+    if (!g_noRedeploy || !ArkBattleLive() || !BcReadable(g_bcCached) || !g_origCardSetState) return;
+    MethodInfo *mGetDeck = ir::ClassMethod(g_bcCls, "GetDeck", 1);
+    if (!mGetDeck) return;
+    int side = 0;
+    void *dargs[1] = { &side };
+    Il2CppObject *deck = ir::Invoke(mGetDeck, g_bcCached, dargs);
+    if (!Plausible(deck)) return;
+    void *arr = *(void **)((const char *)deck + 0x50);
+    if (!Plausible(arr)) return;
+    const int cnt = *(const int *)((const char *)arr + 0x18);
+    void **items = (void **)((const char *)arr + 0x20);
+    if (cnt <= 0 || cnt > 64) return;
+    typedef void (*SetStateFn)(void *, int);
+    SetStateFn setState = (SetStateFn)g_origCardSetState;
+    int fixed = 0;
+    for (int i = 0; i < cnt; ++i)
+    {
+        void *card = items[i];
+        if (!Plausible(card)) continue;
+        int st = 0;
+        if (BtMemReadable((const char *)card + 0x1C0, &st, sizeof(st)) && st == 3)
+        {
+            setState(card, 1);
+            ++fixed;
+        }
+    }
+    if (fixed > 0) InterlockedExchange(&g_cardNotify, 3);
+}
+
+// ---------------------------------------------------------------- 自动开技能（我方蓝方存活干员）
+static bool AutoSkCdReady(uint32_t uid, DWORD now)
+{
+    if (!uid) return false;
+    for (int i = 0; i < 64; ++i)
+    {
+        if (g_autoSkCdUid[i] == uid)
+        {
+            if (now - g_autoSkCdTick[i] < 350) return false;
+            g_autoSkCdTick[i] = now;
+            return true;
+        }
+    }
+    const int slot = g_autoSkCdCur & 63;
+    g_autoSkCdCur = (g_autoSkCdCur + 1) & 63;
+    g_autoSkCdUid[slot] = uid;
+    g_autoSkCdTick[slot] = now;
+    return true;
+}
+
+static void AutoCastSkillsTick()
+{
+    if (!g_autoSkill || !ArkBattleLive() || !BcReadable(g_bcCached)) return;
+    if (!g_mBcGetUnitMgr || !g_mCharHasSkill || !g_mGetSp || (!g_mCharOpTrigSkill && !g_mCharRemoteTrig)) return;
+    void *um = ir::Invoke(g_mBcGetUnitMgr, g_bcCached, nullptr);
+    if (!Plausible(um)) return;
+    void *ua = nullptr;
+    if (!BtMemReadable((const char *)um + g_offUmTypChars, &ua, sizeof(ua)) || !Plausible(ua))
+        BtMemReadable((const char *)um + g_offUmChars, &ua, sizeof(ua));
+    if (!Plausible(ua)) return;
+    void *items = nullptr;
+    int cnt = 0;
+    if (!BtMemReadable((const char *)ua + 0x10, &items, sizeof(items)) || !Plausible(items)) return;
+    if (!BtMemReadable((const char *)ua + 0x20, &cnt, sizeof(cnt)) || cnt <= 0 || cnt > 256) return;
+
+    int pSide = 0;
+    BtMemReadable((const char *)g_bcCached + g_offBcPlayerSide, &pSide, sizeof(pSide));
+    const DWORD now = GetTickCount();
+    void **ptrs = (void **)((char *)items + 0x20);
+    for (int i = 0; i < cnt; ++i)
+    {
+        void *u = nullptr;
+        if (!BtMemReadable(&ptrs[i], &u, sizeof(u)) || !Plausible(u)) continue;
+        if (IsUnitDeadOrGone(u) || !IsCharacter(u)) continue;
+
+        // 仅对我方蓝方单位自动开技（side==1），不干扰红方敌对/斗蛐蛐红队
+        int side = 0;
+        if (!BtMemReadable((const char *)u + 0x1C, &side, sizeof(side)) || side != 1) continue;
+
+        Il2CppObject *hasSk = ir::Invoke(g_mCharHasSkill, u, nullptr);
+        if (!hasSk || !UnboxBool(hasSk)) continue;
+        if (g_mCharIsInSkill)
+        {
+            Il2CppObject *inSk = ir::Invoke(g_mCharIsInSkill, u, nullptr);
+            if (inSk && UnboxBool(inSk)) continue; // 技能持续/开关已开启中，绝不误关
+        }
+
+        int maxSp = 0;
+        if (g_mGetMaxSp)
+        {
+            if (Il2CppObject *mx = ir::Invoke(g_mGetMaxSp, u, nullptr))
+                maxSp = ir::UnboxInt(mx);
+        }
+        if (maxSp <= 0)
+            BtMemReadable((const char *)u + g_offEntMaxSp, &maxSp, sizeof(maxSp));
+
+        double sp = 0.0;
+        Il2CppObject *spr = ir::Invoke(g_mGetSp, u, nullptr);
+        if (spr && ir::Api().il2cpp_object_unbox)
+        {
+            const long long *vp = (const long long *)ir::Api().il2cpp_object_unbox(spr);
+            if (vp) sp = (double)(*vp) / FP_ONE;
+        }
+        if (maxSp > 0 && sp < (double)maxSp - 0.05) continue;
+
+        void *sk = g_mCharGetSkill ? ir::Invoke(g_mCharGetSkill, u, nullptr) : nullptr;
+        if (Plausible(sk) && g_mSkillIsOpTrig)
+        {
+            int opSide = pSide;
+            void *oa[1] = { &opSide };
+            Il2CppObject *ok = ir::Invoke(g_mSkillIsOpTrig, sk, oa);
+            if (!ok || !UnboxBool(ok)) continue;
+        }
+
+        uint32_t uid = 0;
+        BtMemReadable((const char *)u + 0x18, &uid, sizeof(uid)); // BObject.instanceUid (+0x18)
+        if (!AutoSkCdReady(uid, now)) continue;
+
+        bool trig = false;
+        if (g_mCharOpTrigSkill)
+        {
+            int opSide = pSide;
+            Il2CppString *extra = nullptr;
+            void *ta[2] = { &opSide, extra };
+            Il2CppObject *r = ir::Invoke(g_mCharOpTrigSkill, u, ta);
+            trig = (r && UnboxBool(r));
+        }
+        if (!trig && g_mCharRemoteTrig)
+        {
+            Il2CppObject *r = ir::Invoke(g_mCharRemoteTrig, u, nullptr);
+            trig = (r && UnboxBool(r));
+        }
+        static int s_trigLog = 0;
+        if (s_trigLog < 8)
+        {
+            ++s_trigLog;
+            Log("[bt] 自动开技能 uid=%u sp=%.1f/%d trig=%d", uid, sp, maxSp, trig ? 1 : 0);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 怪物血条显示具体数值（123/123）
+// 依据 dump.cs + 反汇编 0x16FAE90：UIHudEnemyHpSlider 继承 UITextSlider，
+// 原生内置 TextMode.A_SLASH_B (0) = "{0}/{1}"，但正式服怪物血条预制体把 _text(+0x28) 留空了。
+// 这里在首次 UpdatePlugin 时动态挂一个原生 UnityEngine.UI.Text（配黑色 Outline 描边）到 _text(+0x28)，
+// 之后原版 UITextSlider.SetValue(hp, maxHp) 自动实时渲染 123/123，随对象池回收复用零泄漏。
+static bool BtMonoAlive(void *obj)
+{
+    if (!Plausible(obj)) return false;
+    void *nativePtr = nullptr;
+    if (!BtMemReadable((const char *)obj + 0x10, &nativePtr, sizeof(nativePtr))) return false;
+    return nativePtr != nullptr && (uintptr_t)nativePtr >= 0x10000;
+}
+
+static MethodInfo *BtFindNonGenMethod(Il2CppClass *k, const char *name, int argc)
+{
+    Il2CppApi &api = ir::Api();
+    if (!k || !name || !api.il2cpp_class_get_methods || !api.il2cpp_method_get_name || !api.il2cpp_method_get_param_count)
+        return ir::ClassMethod(k, name, argc);
+    for (Il2CppClass *c = k; c; c = api.il2cpp_class_get_parent ? api.il2cpp_class_get_parent(c) : nullptr)
+    {
+        void *it = nullptr;
+        MethodInfo *m = nullptr;
+        while ((m = api.il2cpp_class_get_methods(c, &it)) != nullptr)
+        {
+            const char *mn = api.il2cpp_method_get_name(m);
+            if (!mn || strcmp(mn, name) != 0) continue;
+            if ((int)api.il2cpp_method_get_param_count(m) != argc) continue;
+            if (api.il2cpp_method_is_generic && api.il2cpp_method_is_generic(m)) continue;
+            return m;
+        }
+    }
+    return nullptr;
+}
+
+static Il2CppClass *BtFindUnityClass(const char *imgName, const char *ns, const char *name)
+{
+    if (Il2CppImage *img = ir::Image(imgName))
+        if (Il2CppClass *k = ir::ClassFromNS(img, ns, name)) return k;
+    return FindClassEx(nullptr, ns, name);
+}
+
+static Il2CppObject *BtTypeOf(Il2CppClass *k)
+{
+    Il2CppApi &api = ir::Api();
+    if (!k || !api.il2cpp_class_get_type || !api.il2cpp_type_get_object) return nullptr;
+    Il2CppType *t = api.il2cpp_class_get_type(k);
+    return t ? api.il2cpp_type_get_object(t) : nullptr;
+}
+
+static void *BtGetUiFont()
+{
+    if (BtMonoAlive(g_cachedUiFont)) return g_cachedUiFont;
+    g_cachedUiFont = nullptr;
+    if (g_mObjFindOfType && g_kUiText && g_mTextGetFont)
+    {
+        Il2CppObject *tObj = BtTypeOf(g_kUiText);
+        if (tObj)
+        {
+            void *a[1] = { tObj };
+            Il2CppObject *anyTxt = ir::Invoke(g_mObjFindOfType, nullptr, a);
+            if (BtMonoAlive(anyTxt))
+            {
+                Il2CppObject *f = ir::Invoke(g_mTextGetFont, anyTxt, nullptr);
+                if (BtMonoAlive(f)) { g_cachedUiFont = f; return f; }
+            }
+        }
+    }
+    if (g_mResGetBuiltin && g_kUnityFont && ir::Api().il2cpp_string_new)
+    {
+        Il2CppObject *fType = BtTypeOf(g_kUnityFont);
+        Il2CppString *s = ir::Api().il2cpp_string_new("Arial.ttf");
+        if (fType && s)
+        {
+            void *a[2] = { fType, s };
+            Il2CppObject *f = ir::Invoke(g_mResGetBuiltin, nullptr, a);
+            if (BtMonoAlive(f)) { g_cachedUiFont = f; return f; }
+        }
+    }
+    return nullptr;
+}
+
+static void BtSetCompGoActive(void *comp, bool active)
+{
+    if (!BtMonoAlive(comp) || !g_mCompGetGo || !g_mGoSetActive) return;
+    Il2CppObject *go = ir::Invoke(g_mCompGetGo, comp, nullptr);
+    if (!BtMonoAlive(go)) return;
+    if (g_mGoGetActiveSelf)
+    {
+        Il2CppObject *cur = ir::Invoke(g_mGoGetActiveSelf, go, nullptr);
+        if (cur && (UnboxBool(cur) == active)) return;
+    }
+    unsigned char b = active ? 1 : 0;
+    void *a[1] = { &b };
+    ir::Invoke(g_mGoSetActive, go, a);
+}
+
+static void EnsureEnemyHpText(void *slider)
+{
+    if (!BtMonoAlive(slider) || !g_kUnityGo || !g_mGoCtorStr || !g_mGoAddComp || !g_kUiText) return;
+    Il2CppApi &api = ir::Api();
+    if (!api.il2cpp_object_new || !api.il2cpp_string_new) return;
+    void *font = BtGetUiFont();
+    if (!BtMonoAlive(font)) return;
+    // 优先挂在底层 UnityEngine.UI.Slider(_slider +0x18) 节点上，确保无论普通怪/精英/Boss 都与血条绝对居中对齐
+    void *innerSlider = nullptr;
+    BtMemReadable((const char *)slider + 0x18, &innerSlider, sizeof(innerSlider));
+    void *parentTf = nullptr;
+    if (BtMonoAlive(innerSlider) && g_mCompGetTf)
+        parentTf = ir::Invoke(g_mCompGetTf, innerSlider, nullptr);
+    if (!BtMonoAlive(parentTf) && g_mCompGetTf)
+        parentTf = ir::Invoke(g_mCompGetTf, slider, nullptr);
+    if (!BtMonoAlive(parentTf)) return;
+
+    Il2CppObject *go = api.il2cpp_object_new(g_kUnityGo);
+    if (!Plausible(go)) return;
+    Il2CppString *goName = api.il2cpp_string_new("ArkHpNum");
+    void *ca[1] = { goName };
+    ir::Invoke(g_mGoCtorStr, go, ca);
+    if (!BtMonoAlive(go)) return;
+
+    void *childTf = g_mGoGetTf ? ir::Invoke(g_mGoGetTf, go, nullptr) : nullptr;
+    if (BtMonoAlive(childTf) && g_mTfSetParent)
+    {
+        unsigned char keepWorld = 0;
+        void *pa[2] = { parentTf, &keepWorld };
+        ir::Invoke(g_mTfSetParent, childTf, pa);
+    }
+
+    Il2CppObject *txtType = BtTypeOf(g_kUiText);
+    if (!txtType) return;
+    void *aa[1] = { txtType };
+    Il2CppObject *txt = ir::Invoke(g_mGoAddComp, go, aa);
+    if (!BtMonoAlive(txt)) return;
+
+    if (g_mTextSetFont)     { void *a[1] = { font }; ir::Invoke(g_mTextSetFont, txt, a); }
+    if (g_mTextSetFontSize) { int sz = 30; void *a[1] = { &sz }; ir::Invoke(g_mTextSetFontSize, txt, a); }
+    if (g_mTextSetAlign)    { int al = 4;  void *a[1] = { &al }; ir::Invoke(g_mTextSetAlign, txt, a); } // MiddleCenter
+    if (g_mTextSetHOver)    { int ov = 1;  void *a[1] = { &ov }; ir::Invoke(g_mTextSetHOver, txt, a); } // Overflow
+    if (g_mTextSetVOver)    { int ov = 1;  void *a[1] = { &ov }; ir::Invoke(g_mTextSetVOver, txt, a); } // Overflow
+    if (g_mGraphicSetRay)   { unsigned char f = 0; void *a[1] = { &f }; ir::Invoke(g_mGraphicSetRay, txt, a); }
+    if (g_mGraphicSetColor)
+    {
+        struct BtColor { float r, g, b, a; } col = { 1.0f, 1.0f, 1.0f, 1.0f };
+        void *a[1] = { &col };
+        ir::Invoke(g_mGraphicSetColor, txt, a);
+    }
+
+    // 轻度柔和投影替代粗黑 Outline，保持干净利落的纯白原生观感同时在浅色地面可读
+    if (g_kUiShadow)
+    {
+        if (Il2CppObject *shType = BtTypeOf(g_kUiShadow))
+        {
+            void *oa[1] = { shType };
+            Il2CppObject *shComp = ir::Invoke(g_mGoAddComp, go, oa);
+            if (BtMonoAlive(shComp))
+            {
+                if (g_mShadowSetColor)
+                {
+                    struct BtColor { float r, g, b, a; } sc = { 0.0f, 0.0f, 0.0f, 0.48f };
+                    void *a[1] = { &sc };
+                    ir::Invoke(g_mShadowSetColor, shComp, a);
+                }
+                if (g_mShadowSetDist)
+                {
+                    struct BtVec2 { float x, y; } sd = { 0.8f, -0.8f };
+                    void *a[1] = { &sd };
+                    ir::Invoke(g_mShadowSetDist, shComp, a);
+                }
+            }
+        }
+    }
+
+    // 直接居中叠在血条正中央（与原版 UITextSlider / 私服 HUD 样式一致）
+    void *rt = g_mGraphicGetRt ? ir::Invoke(g_mGraphicGetRt, txt, nullptr) : childTf;
+    if (BtMonoAlive(rt))
+    {
+        struct BtVec2 { float x, y; };
+        struct BtVec3 { float x, y, z; };
+        if (g_mRtSetAnchorMin)   { BtVec2 v = { 0.0f, 0.0f }; void *a[1] = { &v }; ir::Invoke(g_mRtSetAnchorMin, rt, a); }
+        if (g_mRtSetAnchorMax)   { BtVec2 v = { 1.0f, 1.0f }; void *a[1] = { &v }; ir::Invoke(g_mRtSetAnchorMax, rt, a); }
+        if (g_mRtSetPivot)       { BtVec2 v = { 0.5f, 0.5f }; void *a[1] = { &v }; ir::Invoke(g_mRtSetPivot, rt, a); }
+        if (g_mRtSetAnchoredPos) { BtVec2 v = { 0.0f, 0.0f }; void *a[1] = { &v }; ir::Invoke(g_mRtSetAnchoredPos, rt, a); }
+        if (g_mRtSetSizeDelta)   { BtVec2 v = { 0.0f, 0.0f }; void *a[1] = { &v }; ir::Invoke(g_mRtSetSizeDelta, rt, a); }
+        if (g_mTfSetLocalScale)  { BtVec3 v = { 0.55f, 0.55f, 1.0f }; void *a[1] = { &v }; ir::Invoke(g_mTfSetLocalScale, rt, a); }
+    }
+
+    *(void **)((char *)slider + 0x28) = txt; // UITextSlider._text
+    *(int *)((char *)slider + 0x30) = 0;     // TextMode.A_SLASH_B (123/123)
+    static int s_logN = 0;
+    if (s_logN < 5)
+    {
+        ++s_logN;
+        Log("[bt] 怪物血条显数字已挂载 slider=%p text=%p font=%p", slider, (void *)txt, font);
+    }
+}
+
+static void DetourEnemyHpUpdate(void *self, void *mi)
+{
+    typedef void (*Fn)(void *, void *);
+    Fn orig = (Fn)g_origEnemyHpUpdate;
+    if (Plausible(self))
+    {
+        void *txt = nullptr;
+        BtMemReadable((const char *)self + 0x28, &txt, sizeof(txt));
+        if (g_enemyHpNum)
+        {
+            if (!BtMonoAlive(txt))
+                EnsureEnemyHpText(self);
+            else
+            {
+                *(int *)((char *)self + 0x30) = 0; // TextMode.A_SLASH_B
+                BtSetCompGoActive(txt, true);
+            }
+        }
+        else if (BtMonoAlive(txt))
+        {
+            BtSetCompGoActive(txt, false);
+        }
+    }
+    if (orig) orig(self, mi);
 }
 
 } // namespace
@@ -1685,6 +2123,110 @@ void ArkBattleReady()
     }
     Log("[bt] 卡牌读时钩子: remainCnt=%p respawn=%p readyNoCost=%p respawnValid=%p respawnProg=%p",
         g_origRemainCnt, g_origRespawnTime, g_origReadyNoCost, g_origRespawnValid, g_origRespawnProgress);
+
+    // 自动开技能句柄解析
+    if (g_bcCls)
+    {
+        g_mBcGetUnitMgr = ir::ClassMethod(g_bcCls, "get_unitManager", 0);
+        if (FieldInfo *f = ArkReflectFindField(g_bcCls, "<playerSide>k__BackingField", nullptr))
+            g_offBcPlayerSide = ir::Api().il2cpp_field_get_offset(f);
+    }
+    if (Il2CppClass *umCls = FindClassEx("Torappu.Battle.UnitManager", "Torappu.Battle", "UnitManager"))
+    {
+        if (FieldInfo *f = ArkReflectFindField(umCls, "<characters>k__BackingField", nullptr))
+            g_offUmChars = ir::Api().il2cpp_field_get_offset(f);
+        if (FieldInfo *f = ArkReflectFindField(umCls, "<typCharacters>k__BackingField", nullptr))
+            g_offUmTypChars = ir::Api().il2cpp_field_get_offset(f);
+    }
+    if (Il2CppClass *entCls = FindClassEx("Torappu.Battle.Entity", "Torappu.Battle", "Entity"))
+    {
+        if (FieldInfo *f = ArkReflectFindField(entCls, "<maxSp>k__BackingField", nullptr))
+            g_offEntMaxSp = ir::Api().il2cpp_field_get_offset(f);
+    }
+    if (g_chCls)
+    {
+        g_mCharHasSkill    = ir::ClassMethod(g_chCls, "get_hasSkill", 0);
+        g_mCharIsInSkill   = ir::ClassMethod(g_chCls, "get_isInSkillState", 0);
+        g_mCharGetSkill    = ir::ClassMethod(g_chCls, "get_skill", 0);
+        g_mCharOpTrigSkill = ir::ClassMethod(g_chCls, "OpTrigSkill", 2);
+        g_mCharRemoteTrig  = ir::ClassMethod(g_chCls, "RemoteTrigSkill", 0);
+    }
+    if (g_skillCls)
+        g_mSkillIsOpTrig = ir::ClassMethod(g_skillCls, "IsOpTriggerable", 1);
+    Log("[bt] 自动开技句柄 um=%p hasSk=%p inSk=%p getSk=%p opTrig=%p remTrig=%p isOpTrig=%p",
+        (void *)g_mBcGetUnitMgr, (void *)g_mCharHasSkill, (void *)g_mCharIsInSkill,
+        (void *)g_mCharGetSkill, (void *)g_mCharOpTrigSkill, (void *)g_mCharRemoteTrig, (void *)g_mSkillIsOpTrig);
+
+    // 怪物血条显数字句柄与 UIHudEnemyHpSlider.UpdatePlugin 钩子
+    if (!g_origEnemyHpUpdate)
+    {
+        g_kUnityObj    = BtFindUnityClass("UnityEngine.CoreModule.dll", "UnityEngine", "Object");
+        g_kUnityGo     = BtFindUnityClass("UnityEngine.CoreModule.dll", "UnityEngine", "GameObject");
+        g_kUnityComp   = BtFindUnityClass("UnityEngine.CoreModule.dll", "UnityEngine", "Component");
+        g_kUnityTf     = BtFindUnityClass("UnityEngine.CoreModule.dll", "UnityEngine", "Transform");
+        g_kUnityRectTf = BtFindUnityClass("UnityEngine.CoreModule.dll", "UnityEngine", "RectTransform");
+        g_kUnityFont   = BtFindUnityClass("UnityEngine.TextRenderingModule.dll", "UnityEngine", "Font");
+        if (!g_kUnityFont) g_kUnityFont = BtFindUnityClass("UnityEngine.CoreModule.dll", "UnityEngine", "Font");
+        g_kUnityRes    = BtFindUnityClass("UnityEngine.CoreModule.dll", "UnityEngine", "Resources");
+        g_kUiText      = BtFindUnityClass("UnityEngine.UI.dll", "UnityEngine.UI", "Text");
+        g_kUiShadow    = BtFindUnityClass("UnityEngine.UI.dll", "UnityEngine.UI", "Shadow");
+        if (g_kUnityGo)
+        {
+            g_mGoCtorStr       = BtFindNonGenMethod(g_kUnityGo, ".ctor", 1);
+            g_mGoAddComp       = BtFindNonGenMethod(g_kUnityGo, "AddComponent", 1);
+            g_mGoSetActive     = BtFindNonGenMethod(g_kUnityGo, "SetActive", 1);
+            g_mGoGetActiveSelf = BtFindNonGenMethod(g_kUnityGo, "get_activeSelf", 0);
+            g_mGoGetTf         = BtFindNonGenMethod(g_kUnityGo, "get_transform", 0);
+        }
+        if (g_kUnityComp)
+        {
+            g_mCompGetTf = BtFindNonGenMethod(g_kUnityComp, "get_transform", 0);
+            g_mCompGetGo = BtFindNonGenMethod(g_kUnityComp, "get_gameObject", 0);
+        }
+        if (g_kUnityTf)
+        {
+            g_mTfSetParent     = BtFindNonGenMethod(g_kUnityTf, "SetParent", 2);
+            g_mTfSetLocalScale = BtFindNonGenMethod(g_kUnityTf, "set_localScale", 1);
+        }
+        if (g_kUnityRectTf)
+        {
+            g_mRtSetAnchorMin   = BtFindNonGenMethod(g_kUnityRectTf, "set_anchorMin", 1);
+            g_mRtSetAnchorMax   = BtFindNonGenMethod(g_kUnityRectTf, "set_anchorMax", 1);
+            g_mRtSetPivot       = BtFindNonGenMethod(g_kUnityRectTf, "set_pivot", 1);
+            g_mRtSetAnchoredPos = BtFindNonGenMethod(g_kUnityRectTf, "set_anchoredPosition", 1);
+            g_mRtSetSizeDelta   = BtFindNonGenMethod(g_kUnityRectTf, "set_sizeDelta", 1);
+        }
+        if (g_kUnityObj) g_mObjFindOfType = BtFindNonGenMethod(g_kUnityObj, "FindObjectOfType", 1);
+        if (g_kUnityRes) g_mResGetBuiltin = BtFindNonGenMethod(g_kUnityRes, "GetBuiltinResource", 2);
+        if (g_kUiText)
+        {
+            g_mTextGetFont     = BtFindNonGenMethod(g_kUiText, "get_font", 0);
+            g_mTextSetFont     = BtFindNonGenMethod(g_kUiText, "set_font", 1);
+            g_mTextSetFontSize = BtFindNonGenMethod(g_kUiText, "set_fontSize", 1);
+            g_mTextSetAlign    = BtFindNonGenMethod(g_kUiText, "set_alignment", 1);
+            g_mTextSetHOver    = BtFindNonGenMethod(g_kUiText, "set_horizontalOverflow", 1);
+            g_mTextSetVOver    = BtFindNonGenMethod(g_kUiText, "set_verticalOverflow", 1);
+            g_mGraphicSetRay   = BtFindNonGenMethod(g_kUiText, "set_raycastTarget", 1);
+            g_mGraphicSetColor = BtFindNonGenMethod(g_kUiText, "set_color", 1);
+            g_mGraphicGetRt    = BtFindNonGenMethod(g_kUiText, "get_rectTransform", 0);
+        }
+        if (g_kUiShadow)
+        {
+            g_mShadowSetColor = BtFindNonGenMethod(g_kUiShadow, "set_effectColor", 1);
+            g_mShadowSetDist  = BtFindNonGenMethod(g_kUiShadow, "set_effectDistance", 1);
+        }
+        g_kEnemyHpSlider = FindClassEx("Torappu.Battle.UI.UIHudEnemyHpSlider", "Torappu.Battle.UI", "UIHudEnemyHpSlider");
+        MethodInfo *mUpd = g_kEnemyHpSlider ? ir::ClassMethod(g_kEnemyHpSlider, "UpdatePlugin", 0) : nullptr;
+        void *fn = mUpd ? *(void **)mUpd : nullptr;
+        if (!fn)
+        {
+            if (HMODULE gaH = GetModuleHandleA("GameAssembly.dll"))
+                fn = (void *)((char *)gaH + 0x13A9FB0);
+        }
+        if (fn) g_origEnemyHpUpdate = il2cpp::hook::Detour(fn, (void *)DetourEnemyHpUpdate);
+        Log("[bt] 怪物血条数字钩子 = %p (cls=%p text=%p font=%p)",
+            g_origEnemyHpUpdate, (void *)g_kEnemyHpSlider, (void *)g_kUiText, (void *)g_kUnityFont);
+    }
 }
 
 void ArkBattleTick()
@@ -1727,6 +2269,30 @@ void ArkBattlePump()
         {
             s_lastCost = nowC;
             ForceCostMax();
+        }
+    }
+
+    // 无再部署时间：开启瞬间及每 250ms 将已在冷却(state==3)的卡牌切回 READY(1)
+    if (g_noRedeploy)
+    {
+        static unsigned long s_lastRd = 0;
+        const unsigned long nowRd = GetTickCount();
+        if (InterlockedExchange(&g_redeployFlushReq, 0) || (nowRd - s_lastRd > 250))
+        {
+            s_lastRd = nowRd;
+            FlushRespawningCards();
+        }
+    }
+
+    // 自动开技能：每 150ms 检查我方满技力干员并触发手动技能
+    if (g_autoSkill)
+    {
+        static unsigned long s_lastSk = 0;
+        const unsigned long nowSk = GetTickCount();
+        if (nowSk - s_lastSk > 150)
+        {
+            s_lastSk = nowSk;
+            AutoCastSkillsTick();
         }
     }
 
@@ -1811,6 +2377,9 @@ void ArkBattlePump()
             s_lastBc = g_bcCached;
             ClearPlayerAndCacheTables();
             ClearEnemyTable();               // 含 ArkGcUnpin
+            g_cachedUiFont = nullptr;
+            memset(g_autoSkCdUid, 0, sizeof(g_autoSkCdUid));
+            memset(g_autoSkCdTick, 0, sizeof(g_autoSkCdTick));
         }
         s_lastBcState = curState;
     }
@@ -1938,12 +2507,14 @@ int ArkBattleStateJson(char *out, int cap)
     if (!out || cap <= 0) return 0;
     const int n = snprintf(out, cap,
         "{\"inv\":%d,\"sp\":%d,\"cards\":%d,\"cost\":%d,\"redeploy\":%d,\"anyDeploy\":%d,"
+        "\"autoSkill\":%d,\"enemyHpNum\":%d,"
         "\"atkOn\":%d,\"atk\":%.2f,\"defOn\":%d,\"def\":%.2f,"
         "\"resOn\":%d,\"res\":%.1f,\"speedOn\":%d,\"speed\":%.2f,"
         "\"aspdOn\":%d,\"aspd\":%.2f,"
         "\"atkAbs\":%.0f,\"defAbs\":%.0f,\"aspdAbs\":%.0f,"
         "\"st\":{\"ch\":%d,\"en\":%d,\"bc\":%d}}",
         (int)g_inv, (int)g_infSp, (int)g_infCard, (int)g_zeroCost, (int)g_noRedeploy, (int)g_anyDeploy,
+        (int)g_autoSkill, (int)g_enemyHpNum,
         (int)g_atkOn, g_atkMul, (int)g_defOn, g_defMul,
         (int)g_resOn, g_resVal, (int)g_speedOn, g_speed,
         (int)g_aspdOn, g_aspdMul,
@@ -1970,8 +2541,16 @@ void ArkBattleSet(const char *key, float v)
         if (on) InterlockedExchange(&g_costFillReq, 1);
         InterlockedExchange(&g_cardNotify, 6);
     }
-    else if (!strcmp(key, "redeploy")) { InterlockedExchange(&g_noRedeploy, v > 0.5f ? 1 : 0); InterlockedExchange(&g_cardNotify, 6); }
-    else if (!strcmp(key, "anyDeploy")){ InterlockedExchange(&g_anyDeploy, v > 0.5f ? 1 : 0); }
+    else if (!strcmp(key, "redeploy"))
+    {
+        const int on = v > 0.5f ? 1 : 0;
+        InterlockedExchange(&g_noRedeploy, on);
+        if (on) InterlockedExchange(&g_redeployFlushReq, 1);
+        InterlockedExchange(&g_cardNotify, 6);
+    }
+    else if (!strcmp(key, "anyDeploy")) { InterlockedExchange(&g_anyDeploy, v > 0.5f ? 1 : 0); }
+    else if (!strcmp(key, "autoSkill")) { InterlockedExchange(&g_autoSkill, v > 0.5f ? 1 : 0); }
+    else if (!strcmp(key, "enemyHpNum")){ InterlockedExchange(&g_enemyHpNum, v > 0.5f ? 1 : 0); }
     else if (!strcmp(key, "atkOn"))    { InterlockedExchange(&g_atkOn, v > 0.5f ? 1 : 0); }
     else if (!strcmp(key, "defOn"))    { InterlockedExchange(&g_defOn, v > 0.5f ? 1 : 0); }
     else if (!strcmp(key, "resOn"))    { InterlockedExchange(&g_resOn, v > 0.5f ? 1 : 0); }

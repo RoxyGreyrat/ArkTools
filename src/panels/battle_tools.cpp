@@ -1529,6 +1529,16 @@ static void AutoCastSkillsTick()
         if (maxSp <= 0)
             BtMemReadable((const char *)u + g_offEntMaxSp, &maxSp, sizeof(maxSp));
 
+        void *sk = g_mCharGetSkill ? ir::Invoke(g_mCharGetSkill, u, nullptr) : nullptr;
+        int costMinSp = 0;
+        unsigned char castNoSp = 0;
+        if (Plausible(sk))
+        {
+            BtMemReadable((const char *)sk + 0x9C, &costMinSp, sizeof(costMinSp)); // BasicSkill.m_costMinSp
+            BtMemReadable((const char *)sk + 0xA0, &castNoSp, sizeof(castNoSp));   // BasicSkill.m_castWithNoSp
+        }
+        const int needSp = (costMinSp > 0) ? costMinSp : maxSp;
+
         double sp = 0.0;
         Il2CppObject *spr = ir::Invoke(g_mGetSp, u, nullptr);
         if (spr && ir::Api().il2cpp_object_unbox)
@@ -1536,15 +1546,18 @@ static void AutoCastSkillsTick()
             const long long *vp = (const long long *)ir::Api().il2cpp_object_unbox(spr);
             if (vp) sp = (double)(*vp) / FP_ONE;
         }
-        if (maxSp > 0 && sp < (double)maxSp - 0.05) continue;
 
-        void *sk = g_mCharGetSkill ? ir::Invoke(g_mCharGetSkill, u, nullptr) : nullptr;
+        // 优先走原生 BasicSkill.IsOpTriggerable：原生已按单次耗技 m_costMinSp 判定充能技能（存满1层即可放）及零耗技能
         if (Plausible(sk) && g_mSkillIsOpTrig)
         {
             int opSide = pSide;
             void *oa[1] = { &opSide };
             Il2CppObject *ok = ir::Invoke(g_mSkillIsOpTrig, sk, oa);
             if (!ok || !UnboxBool(ok)) continue;
+        }
+        else if (!castNoSp && needSp > 0 && sp < (double)needSp - 0.05)
+        {
+            continue;
         }
 
         uint32_t uid = 0;
@@ -1569,7 +1582,7 @@ static void AutoCastSkillsTick()
         if (s_trigLog < 8)
         {
             ++s_trigLog;
-            Log("[bt] 自动开技能 uid=%u sp=%.1f/%d trig=%d", uid, sp, maxSp, trig ? 1 : 0);
+            Log("[bt] 自动开技能 uid=%u sp=%.1f/%d trig=%d", uid, sp, needSp, trig ? 1 : 0);
         }
     }
 }

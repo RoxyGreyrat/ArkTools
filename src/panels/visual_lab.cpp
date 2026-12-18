@@ -235,11 +235,6 @@ static volatile LONG    g_visCsInit = 0;
 static volatile LONG    g_visIniLoaded = 0;
 
 // 配置
-static volatile LONG g_fpsOn = 0;
-static volatile LONG g_fpsVal = 120;         // 0 = 无上限 (-1), 30~360
-static volatile LONG g_fpsApplyReq = 0;
-static volatile LONG g_fpsRestoreReq = 0;
-
 static volatile LONG g_bgOn = 0;
 static volatile LONG g_themeOn = 0;
 static volatile LONG g_unlockPreview = 1;
@@ -253,10 +248,6 @@ static int           g_bgN = 0;
 static VisThemeItem *g_themes = nullptr;
 static int           g_themeN = 0;
 static volatile LONG g_catLoaded = 0;
-
-// FPS 句柄（不挂钩，直接调）
-static void (*g_fnSetTargetFps)(int) = nullptr;
-static void (*g_fnSetVSync)(int) = nullptr;
 
 // 主界面挂钩与实时控制器
 static Il2CppClass *g_kDisplayMetaDb = nullptr;
@@ -342,15 +333,12 @@ static void VisSaveIniLocked()
 {
     char body[1024];
     snprintf(body, sizeof(body),
-             "; ArkTools 帧率解锁与主界面场景/主题自定义\r\n"
-             "fpsOn=%d\r\n"
-             "fpsVal=%d\r\n"
+             "; ArkTools 主界面场景/主题自定义\r\n"
              "bgOn=%d\r\n"
              "bgId=%s\r\n"
              "themeOn=%d\r\n"
              "themeId=%s\r\n"
              "unlockPreview=%d\r\n",
-             g_fpsOn ? 1 : 0, (int)g_fpsVal,
              g_bgOn ? 1 : 0, g_bgId,
              g_themeOn ? 1 : 0, g_themeId,
              g_unlockPreview ? 1 : 0);
@@ -393,14 +381,6 @@ static void VisLoadIni()
                 char *k = p, *v = eq + 1;
                 VTrim(k); VTrim(v);
                 if (!k[0]) continue;
-                if (VEqNoCase(k, "fpsOn"))         { InterlockedExchange(&g_fpsOn, atoi(v) != 0 ? 1 : 0); continue; }
-                if (VEqNoCase(k, "fpsVal"))
-                {
-                    int x = atoi(v);
-                    if (x != 0) { if (x < 30) x = 30; if (x > 360) x = 360; }
-                    InterlockedExchange(&g_fpsVal, x);
-                    continue;
-                }
                 if (VEqNoCase(k, "bgOn"))          { InterlockedExchange(&g_bgOn, atoi(v) != 0 ? 1 : 0); continue; }
                 if (VEqNoCase(k, "bgId"))          { snprintf(g_bgId, sizeof(g_bgId), "%s", v); continue; }
                 if (VEqNoCase(k, "themeOn"))       { InterlockedExchange(&g_themeOn, atoi(v) != 0 ? 1 : 0); continue; }
@@ -411,9 +391,8 @@ static void VisLoadIni()
         }
     }
     VisUnlock();
-    if (g_fpsOn) InterlockedExchange(&g_fpsApplyReq, 1);
-    Log("[vis] INI 已加载（fpsOn=%ld fps=%ld bgOn=%ld bg=%s themeOn=%ld theme=%s preview=%ld）",
-        g_fpsOn, g_fpsVal, g_bgOn, g_bgId[0] ? g_bgId : "(none)",
+    Log("[vis] INI 已加载（bgOn=%ld bg=%s themeOn=%ld theme=%s preview=%ld）",
+        g_bgOn, g_bgId[0] ? g_bgId : "(none)",
         g_themeOn, g_themeId[0] ? g_themeId : "(none)", g_unlockPreview);
 }
 
@@ -676,24 +655,6 @@ static bool DetourThemeUnlocked(void *self, void *mi)
     return orig ? orig(self, mi) : false;
 }
 
-static void ApplyFpsNow(bool on, int fpsVal)
-{
-    if (!g_fnSetTargetFps) return;
-    if (on)
-    {
-        int tgt = (fpsVal <= 0) ? -1 : fpsVal;
-        if (tgt > 0 && tgt < 30) tgt = 30;
-        if (tgt > 360) tgt = 360;
-        if (g_fnSetVSync) g_fnSetVSync(0);
-        g_fnSetTargetFps(tgt);
-    }
-    else
-    {
-        if (g_fnSetVSync) g_fnSetVSync(1);
-        g_fnSetTargetFps(60);
-    }
-}
-
 static void ApplyHomeNowOnGameThread()
 {
     if (!HomeCtrlAlive()) return;
@@ -754,19 +715,6 @@ void ArkVisualReady()
     VisLoadIni();
 
     HMODULE ga = GetModuleHandleA("GameAssembly.dll");
-    Il2CppImage *uimg = ir::Image("UnityEngine.CoreModule.dll");
-    if (uimg)
-    {
-        Il2CppClass *kApp  = ir::ClassFromNS(uimg, "UnityEngine", "Application");
-        Il2CppClass *kQual = ir::ClassFromNS(uimg, "UnityEngine", "QualitySettings");
-        MethodInfo *mFps = kApp  ? ir::ClassMethod(kApp, "set_targetFrameRate", 1) : nullptr;
-        MethodInfo *mVs  = kQual ? ir::ClassMethod(kQual, "set_vSyncCount", 1) : nullptr;
-        if (mFps && *(void **)mFps) g_fnSetTargetFps = (void (*)(int))(*(void **)mFps);
-        if (mVs  && *(void **)mVs)  g_fnSetVSync     = (void (*)(int))(*(void **)mVs);
-    }
-    if (!g_fnSetTargetFps && ga) g_fnSetTargetFps = (void (*)(int))((char *)ga + 0x6E93B10);
-    if (!g_fnSetVSync     && ga) g_fnSetVSync     = (void (*)(int))((char *)ga + 0x6EAB730);
-
     g_kDisplayMetaDb = VFindClass("Torappu.DisplayMetaDB", "Torappu", "DisplayMetaDB");
     g_kHomeCtrl      = VFindClass("Torappu.UI.Home.HomeDisplayController", "Torappu.UI.Home", "HomeDisplayController");
 
@@ -802,8 +750,7 @@ void ArkVisualReady()
     if (kTmItem)
         hookM(VFindMethod(kTmItem, "get_isUnlocked", 0), 0x1FE85A0, (void *)DetourThemeUnlocked, &g_origThemeUnlocked);
 
-    Log("[vis] 就绪 fpsFn=%p vsyncFn=%p hooks=(bg=%p tm=%p curBg=%p loadBg=%p loadTm=%p ulk=%p/%p)",
-        (void *)g_fnSetTargetFps, (void *)g_fnSetVSync,
+    Log("[vis] 就绪 hooks=(bg=%p tm=%p curBg=%p loadBg=%p loadTm=%p ulk=%p/%p)",
         g_origGetAppliedBg, g_origGetAppliedTheme, g_origGetCurHomeBg,
         g_origLoadHomeBg, g_origLoadHomeTheme, g_origBgUnlocked, g_origThemeUnlocked);
 }
@@ -815,22 +762,6 @@ void ArkVisualTick()
 
 void ArkVisualPump()
 {
-    if (InterlockedExchange(&g_fpsRestoreReq, 0))
-        ApplyFpsNow(false, 60);
-    if (InterlockedExchange(&g_fpsApplyReq, 0))
-        ApplyFpsNow(g_fpsOn != 0, (int)g_fpsVal);
-
-    if (g_fpsOn)
-    {
-        static unsigned long s_lastFpsTick = 0;
-        const unsigned long now = GetTickCount();
-        if (now - s_lastFpsTick > 2500)
-        {
-            s_lastFpsTick = now;
-            ApplyFpsNow(true, (int)g_fpsVal);
-        }
-    }
-
     if (InterlockedExchange(&g_homeApplyReq, 0))
         ApplyHomeNowOnGameThread();
 }
@@ -840,12 +771,10 @@ int ArkWebVisStateJson(char *out, int cap)
 {
     if (!out || cap <= 0) return 0;
     char bg[64] = { 0 }, tm[64] = { 0 }, ebg[128] = { 0 }, etm[128] = { 0 };
-    bool bOn = false, tOn = false, up = false, fOn = false, cat = false, ctrlAlive = false;
-    int fVal = 120, bgN = 0, tmN = 0;
+    bool bOn = false, tOn = false, up = false, cat = false, ctrlAlive = false;
+    int bgN = 0, tmN = 0;
 
     VisLock();
-    fOn = (g_fpsOn != 0);
-    fVal = (int)g_fpsVal;
     bOn = (g_bgOn != 0);
     tOn = (g_themeOn != 0);
     up  = (g_unlockPreview != 0);
@@ -860,10 +789,10 @@ int ArkWebVisStateJson(char *out, int cap)
     VJsonEsc(ebg, sizeof(ebg), bg);
     VJsonEsc(etm, sizeof(etm), tm);
     return snprintf(out, (size_t)cap,
-        "{\"fpsOn\":%d,\"fpsVal\":%d,\"bgOn\":%d,\"bgId\":\"%s\","
+        "{\"bgOn\":%d,\"bgId\":\"%s\","
         "\"themeOn\":%d,\"themeId\":\"%s\",\"unlockPreview\":%d,"
         "\"catLoaded\":%d,\"bgCount\":%d,\"themeCount\":%d,\"homeLive\":%d}",
-        fOn ? 1 : 0, fVal, bOn ? 1 : 0, ebg,
+        bOn ? 1 : 0, ebg,
         tOn ? 1 : 0, etm, up ? 1 : 0,
         cat ? 1 : 0, bgN, tmN, ctrlAlive ? 1 : 0);
 }
@@ -898,25 +827,6 @@ int ArkWebVisCatalogJson(char *out, int cap)
     o += snprintf(out + o, (size_t)(cap - o), "]}");
     VisUnlock();
     return o;
-}
-
-int ArkWebVisSetFps(int on, int fpsVal, char *out, int cap)
-{
-    VisLock();
-    if (on >= 0) InterlockedExchange(&g_fpsOn, on ? 1 : 0);
-    if (fpsVal >= 0)
-    {
-        int x = fpsVal;
-        if (x != 0) { if (x < 30) x = 30; if (x > 360) x = 360; }
-        InterlockedExchange(&g_fpsVal, x);
-    }
-    VisSaveIniLocked();
-    const bool en = (g_fpsOn != 0);
-    VisUnlock();
-
-    if (en) InterlockedExchange(&g_fpsApplyReq, 1);
-    else    InterlockedExchange(&g_fpsRestoreReq, 1);
-    return ArkWebVisStateJson(out, cap);
 }
 
 int ArkWebVisSetHome(int bgOn, const char *bgId, int themeOn, const char *themeId,

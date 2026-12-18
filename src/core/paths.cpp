@@ -122,7 +122,8 @@ static bool LauncherDirW(wchar_t *out, int cap)
     if (nl) *nl = 0;
     if (!line[0]) return false;
     wchar_t w[1024] = { 0 };
-    MultiByteToWideChar(CP_UTF8, 0, line, -1, w, 1024);
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, line, -1, w, 1024) == 0)
+        MultiByteToWideChar(CP_ACP, 0, line, -1, w, 1024);
     if (!w[0]) return false;
     wcsncpy_s(out, cap, w, _TRUNCATE);
     return true;

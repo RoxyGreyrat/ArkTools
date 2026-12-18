@@ -347,7 +347,17 @@ static void        *g_origCharAssignSkill = nullptr;
 // 不走玩家数据、不发网络包，换账号仍是这一套。
 #define SKIN_RULE_MAX 1024
 #define SKIN_HASH_SIZE 4096
-struct SkinRule { char charId[48]; char skinId[96]; char tmplId[64]; char skinCharId[48]; int checked; int logged; };
+struct SkinRule {
+    char charId[48];
+    char skinId[96];
+    char tmplId[64];
+    char skinCharId[48];
+    int checked;
+    int logged;
+    int overwritePrefab;
+    int battleSkinValid;
+    Il2CppString *skinOrPrefabStr;
+};
 static SkinRule g_skinRule[SKIN_RULE_MAX];
 static volatile LONG g_skinRuleN = 0;
 static int g_skinHash[SKIN_HASH_SIZE];      // charId -> 规则下标，-1 空
@@ -363,6 +373,11 @@ static Il2CppString *g_rulePortrait[SKIN_RULE_MAX];
 // 必须 pin：这些对象要跨帧持有，GC 移动后指针就废了。
 static void *g_ruleSkinObj[SKIN_RULE_MAX];
 static unsigned int g_ruleSkinPin[SKIN_RULE_MAX];
+// 本场战斗中 GatherSkin 真正预加载过的 skinId（用于 _PreprocessSkin 防卫戍未预加载皮肤卡转阶段）
+#define SKIN_GATHERED_MAX 128
+static char g_gatheredSkins[SKIN_GATHERED_MAX][96];
+static int  g_gatheredSkinN = 0;
+static unsigned long g_gatheredLastTick = 0;
 
 // ★ RVA 兜底总开关（默认 0 = 禁用）。
 //
@@ -1304,11 +1319,21 @@ static bool SkinPutRule(const char *charId, const char *skinId)
     // ★ 必须先把旧字符串解钉：SkinStrFor 会缓存一份 ArkGcPin 住的 skinId，
     //   不解钉的话钩子永远返回第一次钉住的那份 → 改了配置却不生效（表现为"卡在旧皮肤"）。
     SkinUnpinRule(i);
+    if (g_ruleSkinObj[i])
+    {
+        ArkGcUnpin(g_ruleSkinPin[i]);
+        g_ruleSkinObj[i] = nullptr;
+        g_ruleSkinPin[i] = 0;
+    }
+    g_rulePortrait[i] = nullptr;
     snprintf(g_skinRule[i].skinId, sizeof(g_skinRule[i].skinId), "%s", skinId);
     g_skinRule[i].tmplId[0] = 0;
     g_skinRule[i].skinCharId[0] = 0;
     g_skinRule[i].checked = 0;
     g_skinRule[i].logged = 0;
+    g_skinRule[i].overwritePrefab = 0;
+    g_skinRule[i].battleSkinValid = 0;
+    g_skinRule[i].skinOrPrefabStr = nullptr;
     return true;
 }
 
@@ -2579,6 +2604,89 @@ static void *SkinResolveListed(const char *skinId)
     return SkinResolveImpl(skinId, false);
 }
 
+static void SkinRecordGathered(const char *skinId)
+{
+    if (!skinId || !skinId[0]) return;
+    const unsigned long now = GetTickCount();
+    if (g_gatheredLastTick && (now - g_gatheredLastTick) > 5000)
+        g_gatheredSkinN = 0;
+    g_gatheredLastTick = now;
+    for (int i = 0; i < g_gatheredSkinN; ++i)
+        if (strcmp(g_gatheredSkins[i], skinId) == 0) return;
+    if (g_gatheredSkinN < SKIN_GATHERED_MAX)
+    {
+        snprintf(g_gatheredSkins[g_gatheredSkinN], sizeof(g_gatheredSkins[0]), "%s", skinId);
+        ++g_gatheredSkinN;
+    }
+}
+
+static bool SkinWasGathered(const char *skinId)
+{
+    if (!skinId || !skinId[0]) return false;
+    for (int i = 0; i < g_gatheredSkinN; ++i)
+        if (strcmp(g_gatheredSkins[i], skinId) == 0) return true;
+    return false;
+}
+
+static bool SkinTmplCompatible(const SkinRule *r, const char *wantCharId, const char *wantTmplId)
+{
+    if (!r) return false;
+    if (r->skinCharId[0] && wantCharId && wantCharId[0] && strcmp(r->skinCharId, wantCharId) != 0)
+        return false;
+    // 升变干员（如阿米娅 术师/近卫/医疗）共用 char_002_amiya，tmplId 不同绝不能混穿皮肤，
+    // 否则 GatherSkin 按 skin.tmplId 预加载，_PreprocessSkin 按 entity.tmplId 查找导致资源缺失/协程卡死
+    if (r->tmplId[0] && wantTmplId && wantTmplId[0] && strcmp(r->tmplId, wantTmplId) != 0)
+        return false;
+    return true;
+}
+
+// 缓存并 GC-pin 规则对应的 CharSkinData，避免卫戍高频 hook 中反复 ir::Invoke / 分配托管对象
+static void *SkinResolveRuleCached(int ri)
+{
+    if (ri < 0 || ri >= SKIN_RULE_MAX) return nullptr;
+    SkinRule *r = &g_skinRule[ri];
+    if (r->checked < 0) return nullptr;
+    if (r->checked > 0 && g_ruleSkinObj[ri] && AcObjReadable(g_ruleSkinObj[ri]))
+        return g_ruleSkinObj[ri];
+
+    if (!g_skinDb && g_skinDbCls) g_skinDb = ReadSingleton(g_skinDbCls);
+    void *sk = SkinResolve(r->skinId);
+    if (!sk || !AcObjReadable(sk))
+    {
+        if (g_skinDb && AcObjReadable(g_skinDb))
+        {
+            r->checked = -1;
+            Log("[skin] %s 的皮肤 %s 在 SkinDB 里无效，忽略", r->charId, r->skinId);
+        }
+        return nullptr;
+    }
+
+    if (g_ruleSkinPin[ri]) { ArkGcUnpin(g_ruleSkinPin[ri]); g_ruleSkinPin[ri] = 0; }
+    g_ruleSkinObj[ri] = sk;
+    g_ruleSkinPin[ri] = ArkGcPin((Il2CppObject *)sk);
+
+    // 缓存模板/归属/立绘/BattleSkin 元信息
+    r->tmplId[0] = 0;
+    r->skinCharId[0] = 0;
+    if (Plausible(*(void **)((const char *)sk + g_offSkinTmpl)))
+        CsToUtf8(*(Il2CppString **)((const char *)sk + g_offSkinTmpl), r->tmplId, sizeof(r->tmplId));
+    if (Plausible(*(void **)((const char *)sk + 0x18)))
+        CsToUtf8(*(Il2CppString **)((const char *)sk + 0x18), r->skinCharId, sizeof(r->skinCharId));
+    Il2CppString *rp = *(Il2CppString **)((const char *)sk + 0x58);
+    if (Plausible(rp)) g_rulePortrait[ri] = rp;
+
+    // CharSkinData.m_battleSkin (+0x80): bool overwritePrefab (+0x80), string skinOrPrefabId (+0x88)
+    const unsigned char ow = *(const unsigned char *)((const char *)sk + 0x80);
+    Il2CppString *sp = *(Il2CppString **)((const char *)sk + 0x88);
+    char spBuf[96] = { 0 };
+    if (Plausible(sp)) CsToUtf8(sp, spBuf, sizeof(spBuf));
+    r->overwritePrefab = ow ? 1 : 0;
+    r->battleSkinValid = (spBuf[0] != 0) ? 1 : 0;
+    r->skinOrPrefabStr = r->battleSkinValid ? sp : nullptr;
+    r->checked = 1;
+    return sk;
+}
+
 // 规则皮肤的 portraitId 预解析。
 // ★ 只能在游戏线程 pump 里调用。
 //   绝不能在 DetourLoadCharPortrait 里直接调 SkinResolve：那是 UI 热路径，
@@ -2623,10 +2731,12 @@ static void SkinTextOf(void *obj, size_t off, char *dst, int cap){
 // 给一个 BattleCharacterData 套规则。返回是否真的改了
 static int SkinApplyToData(void *bcd, const char *why)
 {
-    if (!Plausible(bcd)) return 0;
+    if (!AcObjReadable(bcd)) return 0;
+    // 召唤物（isToken @ +0x90）不套干员皮肤规则，召唤物皮肤由 BattleDataConverter 通过主干员的 tokenSkinMap 生成
+    if (*(const unsigned char *)((const char *)bcd + 0x90) != 0) return 0;
     char charId[48];
     SkinTextOf(bcd, g_offBcdCharId, charId, sizeof(charId));
-    if (!charId[0]) return 0;
+    if (strncmp(charId, "char_", 5) != 0) return 0;
     const int ri = SkinFindRule(charId);
     if (ri < 0) return 0;
 
@@ -2634,22 +2744,38 @@ static int SkinApplyToData(void *bcd, const char *why)
     char oldId[96];
     SkinTextOf(oldSkin, 0x10, oldId, sizeof(oldId));
 
-    void *ns = SkinResolve(g_skinRule[ri].skinId);
-    if (!ns)
-    {
-        Log("[skin] %s 目标 %s 在 SkinDB 里查不到，跳过", charId, g_skinRule[ri].skinId);
-        return 0;
-    }
+    void *ns = SkinResolveRuleCached(ri);
+    if (!ns) return 0;
+    SkinRule *r = &g_skinRule[ri];
+    if (!r->battleSkinValid) return 0;
+
+    char bcdTmpl[64] = { 0 };
+    SkinTextOf(bcd, 0x20, bcdTmpl, sizeof(bcdTmpl)); // BattleEntityData.tmplId (+0x20)
+    if (!SkinTmplCompatible(r, charId, bcdTmpl)) return 0;
     if (ns == oldSkin) return 0;
+
+    // 同步 prefabKey (+0x50)：overwritePrefab=true 的皮肤在 GatherSkin 里会被跳过，
+    // 必须像 BattleDataConverter._ConvertInternal (0xB38C48) 那样改写 bcd.prefabKey = skinOrPrefabId，
+    // 反之从 overwritePrefab=true 切回普通皮肤时需还原 prefabKey，否则资源预加载/生成错配导致卫戍卡转阶段
+    const bool oldOw = AcObjReadable(oldSkin) && (*(const unsigned char *)((const char *)oldSkin + 0x80) != 0);
+    if (r->overwritePrefab && Plausible(r->skinOrPrefabStr))
+    {
+        *(void **)((char *)bcd + g_offBcdPrefab) = r->skinOrPrefabStr;
+    }
+    else if (oldOw && !r->overwritePrefab)
+    {
+        Il2CppString *baseKey = *(Il2CppString **)((const char *)bcd + 0x20); // tmplId
+        if (!Plausible(baseKey)) baseKey = *(Il2CppString **)((const char *)bcd + g_offBcdCharId);
+        if (Plausible(baseKey)) *(void **)((char *)bcd + g_offBcdPrefab) = baseKey;
+    }
 
     *(void **)((const char *)bcd + g_offBcdSkin) = ns;
 
     char prefab[96];
     SkinTextOf(bcd, g_offBcdPrefab, prefab, sizeof(prefab));
-    const unsigned char ow = *(const unsigned char *)((const char *)ns + 0x80);
     Log("[skin] %s  %s -> %s  (%s)  prefabKey=%s overwrite=%d", charId,
-        oldId[0] ? oldId : "(空)", g_skinRule[ri].skinId, why,
-        prefab[0] ? prefab : "(空)", (int)ow);
+        oldId[0] ? oldId : "(空)", r->skinId, why,
+        prefab[0] ? prefab : "(空)", r->overwritePrefab);
     return 1;
 }
 
@@ -2958,6 +3084,7 @@ static Il2CppObject *DetourGatherSkin(void *self, void *skin)
     {
         char id[96];
         SkinTextOf(skin, 0x10, id, sizeof(id));
+        if (id[0]) SkinRecordGathered(id);
         Log("[skin] GatherSkin 预加载 %s", id[0] ? id : "(空)");
     }
     Fn orig = (Fn)g_origGatherSkin;
@@ -3082,38 +3209,13 @@ static Il2CppString *DetourGetSkinId(void *self, Il2CppString *tmplId)
             // 皮肤的 tmplId 首次用到时解析一次并缓存：GetSkinId 是热路径，不能每次 runtime_invoke
             SkinRule *r = &g_skinRule[ri];
             if (!r->checked)
-            {
-                if (!g_skinDb && g_skinDbCls) g_skinDb = ReadSingleton(g_skinDbCls);
-                void *sk0 = SkinResolve(r->skinId);
-                if (sk0)
-                {
-                    SkinTextOf(sk0, g_offSkinTmpl, r->tmplId, sizeof(r->tmplId));
-                    SkinTextOf(sk0, 0x18, r->skinCharId, sizeof(r->skinCharId));   // CharSkinData.charId
-                    r->checked = 1;
-                    // 顺手把立绘 id 记下来，供 DetourLoadCharPortrait 出图替换用。
-                    // 只在这条已经跑过上万次、绝对安全的路径里取，不再另开批量预解析。
-                    Il2CppString *rp = *(Il2CppString **)((char *)sk0 + 0x58);    // m_portraitId
-                    if (Plausible(rp) && ri < SKIN_RULE_MAX) g_rulePortrait[ri] = rp;
-                }
-                else if (g_skinDb)
-                {
-                    // 表已经在才敢判死：SkinDB 没就绪时查不到是正常的，不能钉成无效
-                    r->checked = -1;
-                    Log("[skin] %s 的皮肤 %s 在 SkinDB 里无效，忽略", r->charId, r->skinId);
-                }
-            }
+                SkinResolveRuleCached(ri);
             if (r->checked > 0)
             {
-                // 异格/模组：皮肤属于哪个 tmpl 要和请求的 tmplId 一致，否则皮肤数据对不上
+                // 异格/升变（如阿米娅 术师/近卫/医疗）：皮肤 tmplId 若与请求的 wantTmpl 均非空且不同，绝不能混穿
                 char wantTmpl[64] = { 0 };
                 CsToUtf8(tmplId, wantTmpl, sizeof(wantTmpl));
-                const bool sameTmpl = (!r->tmplId[0] || !wantTmpl[0] ||
-                                       strcmp(r->tmplId, wantTmpl) == 0);
-                // ★ 异格（如承曦格雷伊）的皮肤 tmplId 常和请求的模板对不上，
-                //   但只要这件皮肤就是属于这个 charId 的，就该认。tmpl 只作兜底判断。
-                const bool sameChar = (r->skinCharId[0] == 0 ||
-                                       strcmp(r->skinCharId, charId) == 0);
-                if (sameTmpl || sameChar)
+                if (SkinTmplCompatible(r, charId, wantTmpl))
                 {
                     Il2CppString *cached = SkinStrFor(ri);
                     if (cached)
@@ -3121,11 +3223,10 @@ static Il2CppString *DetourGetSkinId(void *self, Il2CppString *tmplId)
                         if (!r->logged)
                         {
                             r->logged = 1;
-                            Log("[skin] 命中 %s -> %s（tmpl=%s 皮肤tmpl=%s 皮肤char=%s%s）", charId, r->skinId,
+                            Log("[skin] 命中 %s -> %s（tmpl=%s 皮肤tmpl=%s 皮肤char=%s）", charId, r->skinId,
                                 wantTmpl[0] ? wantTmpl : "(空)",
                                 r->tmplId[0] ? r->tmplId : "(空)",
-                                r->skinCharId[0] ? r->skinCharId : "(空)",
-                                sameTmpl ? "" : " 靠同角色放行");
+                                r->skinCharId[0] ? r->skinCharId : "(空)");
                         }
                         return cached;
                     }
@@ -3170,11 +3271,8 @@ static Il2CppString *DetourSharedSkinId(void *self)
             //   小卡片走的是 SharedCharData，规则没被“检查”过就落到 orig → 显示原皮。
             //   这里改成按需解析一次。
             SkinRule *r = &g_skinRule[ri];
-            if (r->checked <= 0)
-            {
-                if (!g_skinDb && g_skinDbCls) g_skinDb = ReadSingleton(g_skinDbCls);
-                if (SkinResolve(r->skinId)) r->checked = 1;
-            }
+            if (r->checked == 0)
+                SkinResolveRuleCached(ri);
             if (r->checked > 0)
             {
                 Il2CppString *cached = SkinStrFor(ri);
@@ -3356,6 +3454,10 @@ static void SkinInvalidateCaches()
             g_ruleSkinObj[i] = nullptr;
             g_ruleSkinPin[i] = 0;
         }
+        g_skinRule[i].checked = 0;
+        g_skinRule[i].overwritePrefab = 0;
+        g_skinRule[i].battleSkinValid = 0;
+        g_skinRule[i].skinOrPrefabStr = nullptr;
     }
     for (int i = 0; i < PORTRAIT_MAP_MAX; ++i)
     {
@@ -3506,27 +3608,43 @@ static void DetourPreprocessSkin(void *self, void *skinData)
     typedef void (*Fn)(void *, void *);
     Fn orig = (Fn)g_origPreprocessSkin;
     if (!orig) return;
-    if (!g_skinOn || g_skinRuleN <= 0 || !Plausible(skinData))
+    if (!g_skinOn || g_skinRuleN <= 0 || !AcObjReadable(skinData))
     {
         orig(self, skinData);
         return;
     }
-    char charId[48];
+    char charId[48] = { 0 };
     SkinTextOf(skinData, 0x18, charId, sizeof(charId));   // CharSkinData.charId
+    if (strncmp(charId, "char_", 5) != 0)
+    {
+        orig(self, skinData);
+        return;
+    }
     {
         static int s_seen = 0;
         if (s_seen < 10) { ++s_seen; Log("[skin] 单位上场 %s", charId[0] ? charId : "(空 charId)"); }
     }
     void *use = skinData;
-    int ri = charId[0] ? SkinFindRule(charId) : -1;
+    int ri = SkinFindRule(charId);
     if (ri >= 0)
     {
-        void *ns = SkinResolve(g_skinRule[ri].skinId);
-        if (ns && ns != skinData)
+        void *ns = SkinResolveRuleCached(ri);
+        SkinRule *r = &g_skinRule[ri];
+        if (ns && ns != skinData && r->battleSkinValid && !r->overwritePrefab)
         {
-            use = ns;
-            static int s_logged = 0;
-            if (s_logged < 6) { ++s_logged; Log("[skin] 挂 spine 前替换 %s -> %s", charId, g_skinRule[ri].skinId); }
+            char origTmpl[64] = { 0 };
+            SkinTextOf(skinData, g_offSkinTmpl, origTmpl, sizeof(origTmpl));
+            const LONG lastSq = InterlockedCompareExchange(&g_acSquadTick, 0, 0);
+            const bool inAutoChess = (lastSq != 0 && ((LONG)GetTickCount() - lastSq) < 120000);
+            // 卫戍协议进入战斗时，DoBattlePreSpawn 在协程内批量调用 _PreprocessSkin：
+            // 仅当目标皮肤已在 PreloadDataInBattle -> GatherSkin 中预加载过才允许此处替换，
+            // 避免强行塞入未预加载的皮肤导致 BattleFactory.CreateSkin 异常、协程卡死在转阶段画面
+            if (SkinTmplCompatible(r, charId, origTmpl) && (!inAutoChess || SkinWasGathered(r->skinId)))
+            {
+                use = ns;
+                static int s_logged = 0;
+                if (s_logged < 6) { ++s_logged; Log("[skin] 挂 spine 前替换 %s -> %s", charId, r->skinId); }
+            }
         }
     }
     orig(self, use);
@@ -3653,72 +3771,54 @@ static int SkinPatchChessSquadOld(void *sq)
     if (!AcObjReadable(sq)) return 0;
     char charId[48];
     SkinTextOf(sq, 0x18, charId, sizeof(charId));
-    if (!charId[0]) return 0;
+    if (strncmp(charId, "char_", 5) != 0) return 0;
     const int ri = SkinFindRule(charId);
-    // ★ 规则优先：用户选了哪件皮肤就用哪件（这才是换肤功能的意义）。
-    //   只有该干员没有规则时，才退回「游戏自身皮肤」。
-    if (ri < 0)
-    {
-        // 没有 ini 规则 → 用账号自己装备的皮肤（大图显示的那件）
-        const char *autoSkin = SkinAutoFind(charId);
-        if (!autoSkin) return 0;
-        Il2CppString *s = NewStr(autoSkin);
-        if (!s) return 0;
-        int hitA = 0;
-        const int modeA = (int)g_prepSkin;
-        void *nsA = SkinResolve(autoSkin);
-        if (nsA)
-        {
-            char skinCharA[48] = { 0 };
-            SkinTextOf(nsA, 0x18, skinCharA, sizeof(skinCharA));
-            if (!skinCharA[0] || strcmp(skinCharA, charId) == 0)
-            {
-                if (modeA >= 2 && *(void **)((const char *)sq + 0x48) != nsA)
-                { SkinSnapAdd(sq, 2, *(void **)((const char *)sq + 0x48)); *(void **)((const char *)sq + 0x48) = nsA; ++hitA; }
-                void *instA = *(void **)((const char *)sq + 0x38);
-                if (AcObjReadable(instA) && *(void **)((const char *)instA + 0x38) != (void *)s)
-                { SkinSnapAdd(instA, 3, *(void **)((const char *)instA + 0x38)); *(void **)((const char *)instA + 0x38) = s; ++hitA; }
-                if (hitA)
-                {
-                    static int s_dbgA = 0;
-                    if (s_dbgA < 6) { ++s_dbgA; Log("[skin] ChessSquad %s -> %s（账号皮肤）", charId, autoSkin); }
-                }
-            }
-        }
-        return hitA;
-    }
-    void *ns = SkinResolve(g_skinRule[ri].skinId);
+    // 没有规则时直接放行（禁止在这里 NewStr / SkinResolve 触发托管分配与 GC）
+    if (ri < 0) return 0;
+
+    void *ns = SkinResolveRuleCached(ri);
     if (!ns) return 0;
-    // ★ 校验：CharSkinData.charId(+0x18) 必须与该棋子一致。
-    //   不一致说明这条规则解析到了别人的皮肤对象，写进去会让卫戍棋子创建失败（表现就是无法部署）。
+    SkinRule *r = &g_skinRule[ri];
+    if (!r->battleSkinValid) return 0;
+
+    void *inst = *(void **)((const char *)sq + 0x38);
+    char instTmpl[64] = { 0 };
+    if (AcObjReadable(inst))
+        SkinTextOf(inst, 0x40, instTmpl, sizeof(instTmpl)); // CharacterInst.tmplId (+0x40)
+
+    if (!SkinTmplCompatible(r, charId, instTmpl))
     {
-        char skinCharId[48] = { 0 };
-        SkinTextOf(ns, 0x18, skinCharId, sizeof(skinCharId));
-        if (skinCharId[0] && strcmp(skinCharId, charId) != 0)
-        {
-            ArkLogThrottled(0x736B6E31, "[skin] 跳过不匹配的皮肤：棋子=%s 皮肤归属=%s", charId, skinCharId);
-            return 0;
-        }
+        ArkLogThrottled(0x736B6E31, "[skin] 跳过不匹配的皮肤：棋子=%s(tmpl=%s) 皮肤归属=%s(tmpl=%s)",
+                        charId, instTmpl[0] ? instTmpl : "-",
+                        r->skinCharId[0] ? r->skinCharId : "-",
+                        r->tmplId[0] ? r->tmplId : "-");
+        return 0;
     }
+
     int hit = 0;
-    // g_prepSkin: 0=不动棋子数据 1=只改 inst.skinId(+0x38) 2=skinData 也改
-    // 默认 1：skinData 被怀疑是“卫戍无法部署”的原因，先不碰。
     if (g_prepSkin >= 2)
     {
         if (*(void **)((const char *)sq + 0x48) != ns)
-        { SkinSnapAdd(sq, 2, *(void **)((const char *)sq + 0x48)); *(void **)((const char *)sq + 0x48) = ns; ++hit; }
+        {
+            SkinSnapAdd(sq, 2, *(void **)((const char *)sq + 0x48));
+            *(void **)((const char *)sq + 0x48) = ns;
+            ++hit;
+        }
     }
-    void *inst = *(void **)((const char *)sq + 0x38);
     if (AcObjReadable(inst))
     {
         Il2CppString *want = SkinStrFor(ri);
         if (want && *(void **)((const char *)inst + 0x38) != (void *)want)
-        { SkinSnapAdd(inst, 3, *(void **)((const char *)inst + 0x38)); *(void **)((const char *)inst + 0x38) = want; ++hit; }
+        {
+            SkinSnapAdd(inst, 3, *(void **)((const char *)inst + 0x38));
+            *(void **)((const char *)inst + 0x38) = want;
+            ++hit;
+        }
     }
     if (hit)
     {
         static int s_dbg = 0;
-        if (s_dbg < 6) { ++s_dbg; Log("[skin] ChessSquad %s -> %s", charId, g_skinRule[ri].skinId); }
+        if (s_dbg < 6) { ++s_dbg; Log("[skin] ChessSquad %s -> %s", charId, r->skinId); }
     }
     return hit;
 }
@@ -6377,7 +6477,8 @@ static void SkinSnapAdd(void *obj, int kind, void *oldPtr)
     if (!Plausible(obj)) return;
     for (int i = 0; i < g_snapN; ++i)
         if (g_snap[i].obj == obj && g_snap[i].kind == kind) return;   // 已记录
-    if (g_snapN >= 1024) return;
+    // 卫戍瞬态对象（kind != 1）上限 512，防止多局卫戍把快照槽位填满且长期 pin 住旧局对象
+    if (g_snapN >= 1024 || (kind != 1 && g_snapN >= 512)) return;
     if (Plausible(oldPtr) && ArkGcPin) ArkGcPin((Il2CppObject *)oldPtr);
     g_snap[g_snapN].obj = obj;
     g_snap[g_snapN].kind = kind;
@@ -6616,14 +6717,14 @@ static int SkinWriteThrough()
 static int SkinApplyToCharList(void *listObj, const char *why)
 {
     Il2CppApi &api = ir::Api();
-    if (!Plausible(listObj) || !api.il2cpp_class_get_field_from_name) return 0;
+    if (!AcObjReadable(listObj) || !api.il2cpp_class_get_field_from_name) return 0;
     Il2CppClass *kl = *(Il2CppClass **)listObj;
     FieldInfo *fi = api.il2cpp_class_get_field_from_name(kl, "_items");
     FieldInfo *fs = api.il2cpp_class_get_field_from_name(kl, "_size");
     if (!fi || !fs) return 0;
     void *arr = *(void **)((const char *)listObj + api.il2cpp_field_get_offset(fi));
     const int n = *(const int *)((const char *)listObj + api.il2cpp_field_get_offset(fs));
-    if (!Plausible(arr) || n <= 0 || n > 64) return 0;
+    if (!AcObjReadable(arr) || n <= 0 || n > 64) return 0;
     int hit = 0;
     for (int i = 0; i < n; ++i)
         hit += SkinApplyToData(((void **)((const char *)arr + 0x20))[i], why);
@@ -6648,10 +6749,9 @@ static void DetourAcLoadPlayer(void *self, void *dict, int side, void *chars, vo
             ++s_diag;
             Log("[skin] 卫戍战斗数据：chars=%p tokens=%p", chars, tokens);
         }
-        // 主题已在上面无条件写过；这里不再重复
+        // 只对 chars 套干员规则；召唤物（tokens）的皮肤已由 BattleDataConverter 通过主干员 inst.skinId 的 tokenSkinMap 正确派生
         const int a = SkinApplyToCharList(chars, "卫戍-角色");
-        const int b = SkinApplyToCharList(tokens, "卫戍-召唤物");
-        if (a || b) Log("[skin] 卫戍战斗数据替换 %d 角色 / %d 召唤物", a, b);
+        if (a) Log("[skin] 卫戍战斗数据替换 %d 角色", a);
     }
     if (g_copyTalent && g_talentRuleN > 0 && Plausible(chars))
         AcPreloadCopiedTalents(chars, tokens);
@@ -6808,6 +6908,7 @@ static void DoLoadAllChars()
 {
     Il2CppApi &api = ir::Api();
     g_allCharN = 0;
+    if (!g_charDb && g_charTblCls) g_charDb = ReadSingleton(g_charTblCls);
     if (!g_charDb) { Log("[skin] CharacterDB 未就绪"); return; }
     FieldInfo *f = ArkReflectFindField(g_charTblCls, "m_allCharacterIds", nullptr);
     if (!f) { Log("[skin] 找不到 m_allCharacterIds"); return; }
@@ -11898,9 +11999,25 @@ void ArkPanelDeploy()
 // 需要返回数据的查询走「请求 → Tick 执行 → 服务器忙等」的小握手。
 enum { WEBJOB_NONE = 0, WEBJOB_SKINS = 1, WEBJOB_SKILLS = 2, WEBJOB_CHARS = 3, WEBJOB_CHAR_TALENTS = 4, WEBJOB_FILL_TALENT_RULE = 5, WEBJOB_RANGE_GET = 6, WEBJOB_RANGE_SYNC = 7 };
 static volatile LONG g_webJobKind = 0;
-static volatile LONG g_webJobState = 0;      // 1=待执行 0=空闲
+static volatile LONG g_webJobState = 0;      // 1=待执行 2=执行中 0=空闲
 static char g_webJobArg[64] = { 0 };
 static char g_webJobOut[65536] = { 0 };
+static CRITICAL_SECTION g_webJobCs;
+static volatile LONG g_webJobCsState = 0;    // 0=未初始化 1=初始化中 2=就绪
+
+static void EnsureWebJobCs()
+{
+    if (InterlockedCompareExchange(&g_webJobCsState, 2, 2) == 2) return;
+    if (InterlockedCompareExchange(&g_webJobCsState, 1, 0) == 0)
+    {
+        InitializeCriticalSection(&g_webJobCs);
+        InterlockedExchange(&g_webJobCsState, 2);
+    }
+    else
+    {
+        while (InterlockedCompareExchange(&g_webJobCsState, 2, 2) != 2) Sleep(0);
+    }
+}
 
 static volatile LONG g_webSkinSetReq = 0;
 static volatile LONG g_webSkinClearOneReq = 0;   // 清除单个角色
@@ -12085,17 +12202,54 @@ int ArkWebQuery(int kind, const char *arg, char *out, int cap, int timeoutMs)
 {
     if (!out || cap <= 0) return 0;
     out[0] = 0;
+
+    // 快速直读路径：全图鉴干员清单已缓存完毕时直接序列化，不经过 Worker 握手、绝不与 /api/skins 等并发互踩
+    if (kind == WEBJOB_CHARS)
+    {
+        const LONG n = InterlockedCompareExchange(&g_allCharN, 0, 0);
+        if (n > 0 && g_allCharName[0][0])
+        {
+            int o = snprintf(out, (size_t)cap, "{\"kind\":\"chars\",\"list\":[");
+            for (LONG i = 0; i < n && i < SKIN_ALL_MAX && o < cap - 300; ++i)
+            {
+                char id[96], name[128];
+                JsonEsc(id, sizeof(id), g_allCharId[i]);
+                JsonEsc(name, sizeof(name), g_allCharName[i][0] ? g_allCharName[i] : g_allCharId[i]);
+                o += snprintf(out + o, (size_t)(cap - o), "%s{\"id\":\"%s\",\"name\":\"%s\"}",
+                              i ? "," : "", id, name);
+            }
+            o += snprintf(out + o, (size_t)(cap - o), "]}");
+            return o;
+        }
+    }
+
+    EnsureWebJobCs();
+    EnterCriticalSection(&g_webJobCs);
+    // 若上一笔请求超时尚未释放，先等 Worker 归零再覆盖，避免污染结果缓冲区
+    const DWORD waitFree = GetTickCount() + 1500;
+    while (InterlockedCompareExchange(&g_webJobState, 0, 0) != 0)
+    {
+        if ((long)(GetTickCount() - waitFree) >= 0) break;
+        Sleep(5);
+    }
     snprintf(g_webJobArg, sizeof(g_webJobArg), "%s", arg ? arg : "");
     InterlockedExchange(&g_webJobKind, kind);
     InterlockedExchange(&g_webJobState, 1);
     const DWORD until = GetTickCount() + (DWORD)(timeoutMs > 0 ? timeoutMs : 1500);
-    while (InterlockedCompareExchange(&g_webJobState, 1, 1) != 0)
+    bool ok = true;
+    while (InterlockedCompareExchange(&g_webJobState, 0, 0) != 0)
     {
-        if ((long)(GetTickCount() - until) >= 0) return 0;
+        if ((long)(GetTickCount() - until) >= 0) { ok = false; break; }
         Sleep(5);
     }
-    snprintf(out, cap, "%s", g_webJobOut);
-    return (int)strlen(out);
+    int len = 0;
+    if (ok)
+    {
+        snprintf(out, (size_t)cap, "%s", g_webJobOut);
+        len = (int)strlen(out);
+    }
+    LeaveCriticalSection(&g_webJobCs);
+    return len;
 }
 
 // Tick 里执行：一切都是托管调用，必须在 Worker 线程
@@ -12212,7 +12366,7 @@ static void WebRunPendingJob()
     {
         ArkGuardSetAction("job.chars");
         if (g_allCharN <= 0) DoLoadAllChars();
-        int o = snprintf(g_webJobOut, sizeof(g_webJobOut), "{\"list\":[");
+        int o = snprintf(g_webJobOut, sizeof(g_webJobOut), "{\"kind\":\"chars\",\"list\":[");
         for (LONG i = 0; i < g_allCharN && o < (int)sizeof(g_webJobOut) - 300; ++i)
         {
             char nm[96] = { 0 };

@@ -34,6 +34,8 @@ volatile LONG g_noRedeploy = 0;   // 无再部署时间
 volatile LONG g_anyDeploy = 0;    // 不限部署位置（地图任意地块可部署）
 volatile LONG g_autoSkill = 0;    // 自动开技能（我方干员满技力自动释放手动技能）
 volatile LONG g_enemyHpNum = 0;   // 怪物血条显示具体数值（123/123）
+volatile LONG g_infLimit = 0;     // 无限部署位（可部署人数恒为 99，不扣减）
+volatile LONG g_noLeak = 0;       // 蓝门漏怪不掉血（拦截负向生命值扣减）
 volatile LONG g_redeployFlushReq = 0; // 开启无再部署时立刻结束正在冷却的卡牌
 volatile LONG g_atkOn = 0, g_defOn = 0, g_resOn = 0, g_speedOn = 0;
 volatile LONG g_aspdOn = 0;                                   // 攻速倍率
@@ -92,6 +94,10 @@ MethodInfo *g_mTileGetChar = nullptr;
 static void *g_origCardCheckBuildable = nullptr;
 static void *g_origBuildCondCheck7 = nullptr;
 static void *g_origBuildCondCheck8 = nullptr;
+static void *g_origGetCharLimit = nullptr;
+static void *g_origGetRemCharCnt = nullptr;
+static void *g_origModifyCharLimit = nullptr;
+static void *g_origModifyLifePoint = nullptr;
 
 MethodInfo *g_mGetValue = nullptr, *g_mSetHp = nullptr, *g_mGetHp = nullptr;
 MethodInfo *g_mGetSp = nullptr, *g_mSetSp = nullptr, *g_mGetMaxSp = nullptr;
@@ -150,7 +156,11 @@ static MethodInfo  *g_mRtSetPivot = nullptr;
 static MethodInfo  *g_mRtSetAnchoredPos = nullptr;
 static MethodInfo  *g_mRtSetSizeDelta = nullptr;
 static MethodInfo  *g_mObjFindOfType = nullptr;
+static MethodInfo  *g_mObjGetName = nullptr;
 static MethodInfo  *g_mResGetBuiltin = nullptr;
+static MethodInfo  *g_mResFindAll = nullptr;
+static MethodInfo  *g_mFontGetDynamic = nullptr;
+static MethodInfo  *g_mFontHasChar = nullptr;
 static MethodInfo  *g_mTextGetFont = nullptr;
 static MethodInfo  *g_mTextSetFont = nullptr;
 static MethodInfo  *g_mTextSetFontSize = nullptr;
@@ -163,6 +173,16 @@ static MethodInfo  *g_mGraphicGetRt = nullptr;
 static MethodInfo  *g_mShadowSetColor = nullptr;
 static MethodInfo  *g_mShadowSetDist = nullptr;
 static void        *g_cachedUiFont = nullptr;
+static char         g_cachedUiFontName[96] = { 0 };
+static bool         g_cachedUiFontExact = false; // 是否已命中费用/等级专用数字字体
+
+static Il2CppClass *g_kUiCostPanel = nullptr;
+static Il2CppClass *g_kUiCard = nullptr;
+static Il2CppClass *g_kUiCharCardPanel = nullptr;
+
+// 卫戍协议状态检测（基于 BattleController.get_isAutoChessMode()，普通关绝不误判）
+static MethodInfo  *g_mBcIsAutoChess = nullptr;
+static volatile LONG g_inAutoChess = 0;
 
 void *g_origGetValue = nullptr, *g_origUndeadable = nullptr;
 void *g_origGetSp = nullptr, *g_origSetHp = nullptr, *g_origSetSp = nullptr;
@@ -560,7 +580,7 @@ void RememberEnemy(void *e)
 }
 
 // ---------------------------------------------------------------- 配置持久化
-char g_cfgPath[MAX_PATH] = { 0 };
+wchar_t g_cfgPathW[MAX_PATH] = { 0 };
 
 // 读枚举静态字面量的值（枚举在 dump 里只有名字没有值）。
 static int EnumLntOf(Il2CppClass *k, const char *name, int fallback)
@@ -589,11 +609,11 @@ static int g_themeOn = 0;
 // 拿不到才退回模块目录 —— 手动映射的 DLL 自己取不到路径。
 void CfgPath()
 {
-    char p[MAX_PATH] = { 0 };
-    if (ArkSettingsPathA(p, MAX_PATH, "arktools.ini") && p[0])
-        snprintf(g_cfgPath, sizeof(g_cfgPath), "%s", p);
+    wchar_t p[MAX_PATH] = { 0 };
+    if (ArkSettingsPathW(p, MAX_PATH, L"arktools.ini") && p[0])
+        wcsncpy_s(g_cfgPathW, MAX_PATH, p, _TRUNCATE);
     else
-        snprintf(g_cfgPath, sizeof(g_cfgPath), "arktools.ini");
+        wcsncpy_s(g_cfgPathW, MAX_PATH, L"arktools.ini", _TRUNCATE);
 }
 
 // 我们拥有的根级键（只替换这些，其它行原样保留 —— arktools.ini 里还有启动器的键
@@ -601,7 +621,7 @@ void CfgPath()
 static bool IsOurRootKey(const char *k)
 {
     static const char *keys[] = {
-        "inv", "sp", "cards", "cost", "redeploy", "anyDeploy", "autoSkill", "enemyHpNum",
+        "inv", "sp", "cards", "cost", "redeploy", "anyDeploy", "autoSkill", "enemyHpNum", "infLimit", "noLeak",
         "atkOn", "atk", "defOn", "def", "resOn", "res",
         "speedOn", "speed", "aspdOn", "aspd", "atkAbs", "defAbs", "aspdAbs", "themeOn"
     };
@@ -612,7 +632,7 @@ static bool IsOurRootKey(const char *k)
 
 void SaveSettings()
 {
-    if (!g_cfgPath[0]) CfgPath();
+    if (!g_cfgPathW[0]) CfgPath();
 
     // arktools.ini 里除了我们的键，还有启动器的键和 [Skins] / [Theme] 两个段。
     // 规则：
@@ -620,16 +640,17 @@ void SaveSettings()
     //   · 其它根级键原样保留
     //   · 所有 [段] 原样保留（[Skins]/[Theme] 由各自的写入器维护）
     static char rootKeep[8192];
-    static char sectKeep[16384];
+    static char sectKeep[65536];
     size_t ro = 0, so = 0;
-    FILE *in = fopen(g_cfgPath, "rt");
+    FILE *in = _wfopen(g_cfgPathW, L"rt");
     if (in)
     {
-        char line[512];
+        char line[1024];
         bool inSection = false;
         while (fgets(line, sizeof(line), in))
         {
             const char *q = line;
+            if ((unsigned char)q[0] == 0xEF && (unsigned char)q[1] == 0xBB && (unsigned char)q[2] == 0xBF) q += 3;
             while (*q == ' ' || *q == '\t') ++q;
             if (*q == '[') inSection = true;
 
@@ -666,16 +687,16 @@ void SaveSettings()
         fclose(in);
     }
 
-    FILE *f = fopen(g_cfgPath, "wt");
+    FILE *f = _wfopen(g_cfgPathW, L"wt");
     if (!f) return;
     if (ro)
     {
         fwrite(rootKeep, 1, ro, f);
         if (rootKeep[ro - 1] != '\n') fputc('\n', f);
     }
-    fprintf(f, "inv=%d\nsp=%d\ncards=%d\ncost=%d\nredeploy=%d\nanyDeploy=%d\nautoSkill=%d\nenemyHpNum=%d\n",
+    fprintf(f, "inv=%d\nsp=%d\ncards=%d\ncost=%d\nredeploy=%d\nanyDeploy=%d\nautoSkill=%d\nenemyHpNum=%d\ninfLimit=%d\nnoLeak=%d\n",
             (int)g_inv, (int)g_infSp, (int)g_infCard, (int)g_zeroCost, (int)g_noRedeploy, (int)g_anyDeploy,
-            (int)g_autoSkill, (int)g_enemyHpNum);
+            (int)g_autoSkill, (int)g_enemyHpNum, (int)g_infLimit, (int)g_noLeak);
     fprintf(f, "atkOn=%d\natk=%.2f\ndefOn=%d\ndef=%.2f\nresOn=%d\nres=%.1f\nspeedOn=%d\nspeed=%.2f\n",
             (int)g_atkOn, g_atkMul, (int)g_defOn, g_defMul, (int)g_resOn, g_resVal, (int)g_speedOn, g_speed);
     fprintf(f, "aspdOn=%d\naspd=%.2f\n", (int)g_aspdOn, g_aspdMul);
@@ -686,25 +707,26 @@ void SaveSettings()
 }
 
 // 解析一个 ini 的「根级键」。返回识别到的键数（用于判断要不要做旧文件迁移）。
-static int ParseSettingsFrom(const char *path)
+static int ParseSettingsFromW(const wchar_t *path)
 {
     if (!path || !path[0]) return 0;
-    FILE *f = fopen(path, "rt");
+    FILE *f = _wfopen(path, L"rt");
     if (!f) return 0;
     int got = 0;
-    char line[128];
+    char line[256];
     bool inSection = false;
     while (fgets(line, sizeof(line), f))
     {
         char *p = line;
+        if ((unsigned char)p[0] == 0xEF && (unsigned char)p[1] == 0xBB && (unsigned char)p[2] == 0xBF) p += 3;
         while (*p == ' ' || *p == '\t') ++p;
         if (*p == '[') { inSection = true; continue; }   // [Skins] / [Theme] 由各自的解析器处理
         if (inSection) continue;
-        char *eq = strchr(line, '=');
+        char *eq = strchr(p, '=');
         if (!eq) continue;
         *eq = 0;
         float v = (float)atof(eq + 1);
-        const char *k = line;
+        const char *k = p;
         if (!strcmp(k, "inv")) { g_inv = v > 0.5f; ++got; }
         else if (!strcmp(k, "sp")) { g_infSp = v > 0.5f; ++got; }
         else if (!strcmp(k, "cards")) { g_infCard = v > 0.5f; ++got; }
@@ -713,6 +735,8 @@ static int ParseSettingsFrom(const char *path)
         else if (!strcmp(k, "anyDeploy")) { g_anyDeploy = v > 0.5f; ++got; }
         else if (!strcmp(k, "autoSkill")) { g_autoSkill = v > 0.5f; ++got; }
         else if (!strcmp(k, "enemyHpNum")) { g_enemyHpNum = v > 0.5f; ++got; }
+        else if (!strcmp(k, "infLimit"))   { g_infLimit   = v > 0.5f; ++got; }
+        else if (!strcmp(k, "noLeak"))     { g_noLeak     = v > 0.5f; ++got; }
         else if (!strcmp(k, "atkOn")) { g_atkOn = v > 0.5f; ++got; }
         else if (!strcmp(k, "atk")) { g_atkMul = v; ++got; }
         else if (!strcmp(k, "defOn")) { g_defOn = v > 0.5f; ++got; }
@@ -734,20 +758,20 @@ static int ParseSettingsFrom(const char *path)
 
 void LoadSettings()
 {
-    if (!g_cfgPath[0]) CfgPath();
-    int got = ParseSettingsFrom(g_cfgPath);
+    if (!g_cfgPathW[0]) CfgPath();
+    int got = ParseSettingsFromW(g_cfgPathW);
 
     // 旧版把设置写在 arktools_settings.ini（还有更早的 arktools.ini 在工作区）。
     // 新位置是**和 DLL 一起的 arktools.ini**；如果那里一条都没有，就把旧的迁过来。
     if (got == 0)
     {
-        char legacy[MAX_PATH] = { 0 };
-        if (ArkPathA(legacy, MAX_PATH, "arktools_settings.ini") && legacy[0])
-            got = ParseSettingsFrom(legacy);
+        wchar_t legacy[MAX_PATH] = { 0 };
+        if (ArkPathW(legacy, MAX_PATH, L"arktools_settings.ini") && legacy[0])
+            got = ParseSettingsFromW(legacy);
         if (got > 0)
         {
             SaveSettings();     // 立刻按新位置写一份
-            Log("[bt] 旧设置已迁移到 %s（%d 项）", g_cfgPath, got);
+            Log("[bt] 旧设置已迁移到 %ls（%d 项）", g_cfgPathW, got);
         }
     }
 
@@ -758,8 +782,8 @@ void LoadSettings()
 
 // ---------------------------------------------------------------- 钩子实现
 // 属性倍率 / 法抗：只改玩家
-static MethodInfo *g_mCalcAtkInterval = nullptr;
-static void *g_origCalcAtkInterval = nullptr;
+static MethodInfo *g_mEntAtkTime = nullptr;
+static void *g_origEntAtkTime = nullptr;
 
 static long long DetourGetValue(void *self, int type)
 {
@@ -798,9 +822,9 @@ static long long DetourGetValue(void *self, int type)
     if (type == g_typeRtk && g_atkOn && g_atkMul != 1.0f) return (long long)((double)v * (double)g_atkMul);
     if (type == g_typeDef && g_defOn && g_defMul != 1.0f) return (long long)((double)v * (double)g_defMul);
     if (type == g_typeRes && g_resOn && g_resVal >= 0.0f) return (long long)((double)g_resVal * FP_ONE);
-    // 攻速倍率：优先由「攻击间隔公式」那条钩子处理；只有它没装上时才改属性值，
+    // 攻速倍率：优先由「Entity.get_attackTime」钩子按 IsFriendlyUnit(self) 处理；只有它没装上时才改属性值，
     //       否则会把同一个倍率叠两次（属性一次、间隔一次）。绝对攻速在上面已返回。
-    if (type == g_typeRspd && g_aspdOn && g_aspdMul != 1.0f && !g_origCalcAtkInterval)
+    if (type == g_typeRspd && g_aspdOn && g_aspdMul != 1.0f && !g_origEntAtkTime)
         return (long long)((double)v * (double)g_aspdMul);
     return v;
 }
@@ -896,6 +920,40 @@ static bool DetourMgrIsCostEnough(void *self, int costToConsume, int side)
     Fn orig = (Fn)g_origMgrIsCostEnough;
     if (g_zeroCost) return true;
     return orig ? orig(self, costToConsume, side) : false;
+}
+
+static int DetourGetCharLimit(void *self, int side)
+{
+    typedef int (*Fn)(void *, int);
+    Fn orig = (Fn)g_origGetCharLimit;
+    int r = orig ? orig(self, side) : 0;
+    if (g_infLimit) return (r < 99) ? 99 : r;
+    return r;
+}
+
+static int DetourGetRemCharCnt(void *self, int side)
+{
+    typedef int (*Fn)(void *, int);
+    Fn orig = (Fn)g_origGetRemCharCnt;
+    int r = orig ? orig(self, side) : 0;
+    if (g_infLimit) return (r < 99) ? 99 : r;
+    return r;
+}
+
+static bool DetourModifyCharLimit(void *self, int value, void *source, int side)
+{
+    typedef bool (*Fn)(void *, int, void *, int);
+    Fn orig = (Fn)g_origModifyCharLimit;
+    if (g_infLimit && value < 0) return true;
+    return orig ? orig(self, value, source, side) : false;
+}
+
+static bool DetourModifyLifePoint(void *self, int value, void *source, int side, bool isReachExit)
+{
+    typedef bool (*Fn)(void *, int, void *, int, bool);
+    Fn orig = (Fn)g_origModifyLifePoint;
+    if (g_noLeak && value < 0) return false;
+    return orig ? orig(self, value, source, side, isReachExit) : false;
 }
 
 static bool DetourUndeadable(void *self)
@@ -1048,31 +1106,28 @@ static void DetourCardSetState(void *self, int v)
 }
 
 // ---------------------------------------------------------------
-// 攻速倍率（统一入口：攻击间隔公式）
+// 攻速倍率（仅作用于我方干员与我方召唤物：Entity.get_attackTime）
 //
-// ★ 2026-12-03：只改 ATTACK_SPEED 属性值「对部分我方才生效」—— 因为攻击间隔并非都在
-//   Attributes 里现算，有的单位走自己的缓存/技能口径，读不到我们改的那个值。
-//
-//   真正的统一入口是间隔公式本身（dump 核实）：
-//     class BattleFormula (Torappu.Battle)
-//         public static FP CalculateAttackInterval(FP baseAttackTime, FP attackSpeed)
-//         RVA 0x6B9530
-//   把返回值按倍率缩短，所有单位出手间隔一起变快，不必区分属性来源。
-//   这条钩子挂不上时，退回「乘 ATTACK_SPEED 属性值」的老做法。
-//   （g_mCalcAtkInterval / g_origCalcAtkInterval 声明在 DetourGetValue 之前）
+// ★ 修复：旧版钩的是静态函数 BattleFormula.CalculateAttackInterval(baseAttackTime, attackSpeed)，
+//   没有单位 self 参数，会导致敌方单位与 BOSS 的攻击间隔也一并被缩短！
+//   现改为直接钩实例方法 Entity.get_attackTime()（RVA 0x745620），通过 IsFriendlyUnit(self)
+//   严格区分敌我，仅对我方干员与召唤物缩短攻击间隔，敌方单位 100% 透传原值。
 // ---------------------------------------------------------------
-static long long DetourCalcAtkInterval(long long baseAttackTime, long long attackSpeed)
+static long long DetourEntityAtkTime(void *self)
 {
-    typedef long long (*Fn)(long long, long long);
-    Fn orig = (Fn)g_origCalcAtkInterval;
-    const long long r = orig ? orig(baseAttackTime, attackSpeed) : 0;
+    typedef long long (*Fn)(void *);
+    Fn orig = (Fn)g_origEntAtkTime;
+    const long long r = orig ? orig(self) : 0;
     // 填了绝对攻速时由属性通道接管，这里不要再除一次
     if (g_aspdAbs >= 0.0f) return r;
     const float mul = g_aspdMul;
     if (!g_aspdOn || mul < 0.05f || mul > 20.0f || (mul > 0.999f && mul < 1.001f)) return r;
-    const long long out = (long long)((double)r / (double)mul);
+    if (!IsFriendlyUnit(self)) return r;
+    long long out = (long long)((double)r / (double)mul);
+    const long long minIntv = (long long)(0.033 * FP_ONE);
+    if (r >= minIntv && out < minIntv) out = minIntv;
     static int s_n = 0;
-    if (s_n < 6) { ++s_n; Log("[bt] 攻速: 间隔 %lld -> %lld (x%.2f)", r, out, mul); }
+    if (s_n < 6) { ++s_n; Log("[bt] 攻速(仅我方): ent=%p 间隔 %lld -> %lld (x%.2f)", self, r, out, mul); }
     return out;
 }
 
@@ -1673,36 +1728,255 @@ static Il2CppObject *BtTypeOf(Il2CppClass *k)
     return t ? api.il2cpp_type_get_object(t) : nullptr;
 }
 
+static void BtReadManagedStrAscii(void *s, char *out, int cap)
+{
+    if (!out || cap <= 0) return;
+    out[0] = 0;
+    if (!Plausible(s)) return;
+    int len = 0;
+    if (!BtMemReadable((const char *)s + 0x10, &len, sizeof(len))) return;
+    if (len <= 0 || len > 512) return;
+    int n = (len < cap - 1) ? len : (cap - 1);
+    unsigned short wbuf[128];
+    if (n > 127) n = 127;
+    if (!BtMemReadable((const char *)s + 0x14, wbuf, (size_t)n * sizeof(unsigned short))) return;
+    int o = 0;
+    for (int i = 0; i < n && o < cap - 1; ++i)
+        out[o++] = (wbuf[i] >= 32 && wbuf[i] < 127) ? (char)wbuf[i] : '_';
+    out[o] = 0;
+}
+
+static bool BtStrContainsI(const char *hay, const char *needle)
+{
+    if (!hay || !needle || !needle[0]) return false;
+    const size_t nl = strlen(needle);
+    for (const char *p = hay; *p; ++p)
+    {
+        size_t i = 0;
+        while (i < nl && p[i])
+        {
+            char a = p[i], b = needle[i];
+            if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
+            if (b >= 'A' && b <= 'Z') b = (char)(b + 32);
+            if (a != b) break;
+            ++i;
+        }
+        if (i == nl) return true;
+    }
+    return false;
+}
+
+static bool BtFontHasBasicHpChars(void *font)
+{
+    if (!BtMonoAlive(font)) return false;
+    if (!g_mFontHasChar) return true;
+    static const unsigned int kNeed[4] = { '0', '5', '9', '/' };
+    for (int i = 0; i < 4; ++i)
+    {
+        unsigned int ch = kNeed[i];
+        void *a[1] = { &ch };
+        Il2CppObject *r = ir::Invoke(g_mFontHasChar, font, a);
+        if (r && !UnboxBool(r)) return false;
+    }
+    return true;
+}
+
+static bool BtFontIsDynamic(void *font)
+{
+    if (!BtMonoAlive(font) || !g_mFontGetDynamic) return true;
+    Il2CppObject *r = ir::Invoke(g_mFontGetDynamic, font, nullptr);
+    return r ? UnboxBool(r) : false;
+}
+
+static int BtScoreFont(void *font, char *nameOut, int nameCap, bool *dynOut)
+{
+    if (nameOut && nameCap > 0) nameOut[0] = 0;
+    if (dynOut) *dynOut = false;
+    if (!BtMonoAlive(font)) return -9999;
+
+    const bool dyn = BtFontIsDynamic(font);
+    if (dynOut) *dynOut = dyn;
+
+    char nm[96] = { 0 };
+    if (g_mObjGetName)
+    {
+        Il2CppObject *ns = ir::Invoke(g_mObjGetName, font, nullptr);
+        BtReadManagedStrAscii(ns, nm, sizeof(nm));
+    }
+    if (nameOut && nameCap > 0) snprintf(nameOut, (size_t)nameCap, "%s", nm);
+
+    if (!BtFontHasBasicHpChars(font)) return -5000;
+
+    int score = dyn ? 100 : -20;
+    // 最高优先：明日方舟费用/干员等级同款硬朗几何数字字体（Bender / Novecento / Oswald / DIN / Geometos 等）
+    if (BtStrContainsI(nm, "bender")   || BtStrContainsI(nm, "novecento") ||
+        BtStrContainsI(nm, "geometos") || BtStrContainsI(nm, "oswald") ||
+        BtStrContainsI(nm, "din")      || BtStrContainsI(nm, "bebas") ||
+        BtStrContainsI(nm, "eurostile")|| BtStrContainsI(nm, "agency"))
+        score += 220;
+    else if (BtStrContainsI(nm, "notosans") || BtStrContainsI(nm, "sourcehan") ||
+             BtStrContainsI(nm, "harmony")  || BtStrContainsI(nm, "arial") ||
+             BtStrContainsI(nm, "pingfang") || BtStrContainsI(nm, "helvetica") ||
+             BtStrContainsI(nm, "droid")    || BtStrContainsI(nm, "fz"))
+        score += 50;
+    if (BtStrContainsI(nm, "bold") || BtStrContainsI(nm, "medium") || BtStrContainsI(nm, "regular"))
+        score += 12;
+    if (BtStrContainsI(nm, "icon")   || BtStrContainsI(nm, "symbol") ||
+        BtStrContainsI(nm, "roman")  || BtStrContainsI(nm, "banner") ||
+        BtStrContainsI(nm, "chess")  || BtStrContainsI(nm, "deco") ||
+        BtStrContainsI(nm, "emoji"))
+        score -= 120;
+    if ((uintptr_t)font < 0x200000000ULL) score += 15;
+    return score;
+}
+
+static void *BtTryFontFromUiComp(Il2CppClass *cls, size_t textOff, char *nameOut, int nameCap)
+{
+    if (!cls || !g_mObjFindOfType || !g_mTextGetFont) return nullptr;
+    Il2CppObject *tObj = BtTypeOf(cls);
+    if (!tObj) return nullptr;
+    void *a[1] = { tObj };
+    Il2CppObject *comp = ir::Invoke(g_mObjFindOfType, nullptr, a);
+    if (!BtMonoAlive(comp)) return nullptr;
+    void *txtObj = nullptr;
+    if (!BtMemReadable((const char *)comp + textOff, &txtObj, sizeof(txtObj)) || !BtMonoAlive(txtObj))
+        return nullptr;
+    Il2CppObject *f = ir::Invoke(g_mTextGetFont, txtObj, nullptr);
+    if (!BtMonoAlive(f) || !BtFontHasBasicHpChars(f)) return nullptr;
+    if (nameOut && nameCap > 0)
+    {
+        nameOut[0] = 0;
+        if (g_mObjGetName)
+        {
+            Il2CppObject *ns = ir::Invoke(g_mObjGetName, f, nullptr);
+            BtReadManagedStrAscii(ns, nameOut, nameCap);
+        }
+    }
+    return f;
+}
+
 static void *BtGetUiFont()
 {
+    if (BtMonoAlive(g_cachedUiFont) && g_cachedUiFontExact) return g_cachedUiFont;
+
+    // 1) 首选直接从战斗费用面板(UICostPanel._costLabel +0x18) / 部署卡牌(UICard._costLabel +0x48)
+    //    / 干员卡等级(UICharacterCardPanel._textLevel +0x68) 抓取原生完全同款字体
+    if (!g_kUiCostPanel)    g_kUiCostPanel    = FindClassEx("Torappu.Battle.UI.UICostPanel", "Torappu.Battle.UI", "UICostPanel");
+    if (!g_kUiCard)         g_kUiCard         = FindClassEx("Torappu.Battle.UI.UICard", "Torappu.Battle.UI", "UICard");
+    if (!g_kUiCharCardPanel)g_kUiCharCardPanel= FindClassEx("Torappu.UI.CharacterCard.UICharacterCardPanel", "Torappu.UI.CharacterCard", "UICharacterCardPanel");
+
+    char nm[96] = { 0 };
+    void *exact = BtTryFontFromUiComp(g_kUiCostPanel, 0x18, nm, sizeof(nm));
+    const char *srcTag = "UICostPanel._costLabel";
+    if (!exact) { exact = BtTryFontFromUiComp(g_kUiCard, 0x48, nm, sizeof(nm)); srcTag = "UICard._costLabel"; }
+    if (!exact) { exact = BtTryFontFromUiComp(g_kUiCharCardPanel, 0x68, nm, sizeof(nm)); srcTag = "UICharCard._textLevel"; }
+    if (BtMonoAlive(exact))
+    {
+        g_cachedUiFont = exact;
+        g_cachedUiFontExact = true;
+        snprintf(g_cachedUiFontName, sizeof(g_cachedUiFontName), "%s", nm[0] ? nm : "(unnamed)");
+        Log("[bt] 怪物血条选定字体(%s): %s (ptr=%p dyn=%d)", srcTag, g_cachedUiFontName, exact, BtFontIsDynamic(exact) ? 1 : 0);
+        return exact;
+    }
+
     if (BtMonoAlive(g_cachedUiFont)) return g_cachedUiFont;
     g_cachedUiFont = nullptr;
-    if (g_mObjFindOfType && g_kUiText && g_mTextGetFont)
+    g_cachedUiFontName[0] = 0;
+    g_cachedUiFontExact = false;
+
+    void *best = nullptr;
+    int   bestScore = -9999;
+    bool  bestDyn = false;
+    char  bestNm[96] = { 0 };
+
+    if (g_mResFindAll && g_kUnityFont)
     {
-        Il2CppObject *tObj = BtTypeOf(g_kUiText);
-        if (tObj)
+        if (Il2CppObject *fType = BtTypeOf(g_kUnityFont))
         {
-            void *a[1] = { tObj };
-            Il2CppObject *anyTxt = ir::Invoke(g_mObjFindOfType, nullptr, a);
-            if (BtMonoAlive(anyTxt))
+            void *a[1] = { fType };
+            Il2CppObject *arr = ir::Invoke(g_mResFindAll, nullptr, a);
+            if (Plausible(arr))
             {
-                Il2CppObject *f = ir::Invoke(g_mTextGetFont, anyTxt, nullptr);
-                if (BtMonoAlive(f)) { g_cachedUiFont = f; return f; }
+                uintptr_t len = 0;
+                if (BtMemReadable((const char *)arr + 0x18, &len, sizeof(len)) && len > 0 && len <= 256)
+                {
+                    for (uintptr_t i = 0; i < len; ++i)
+                    {
+                        void *f = nullptr;
+                        if (!BtMemReadable((const char *)arr + 0x20 + i * sizeof(void *), &f, sizeof(f))) break;
+                        char fnm[96] = { 0 };
+                        bool dyn = false;
+                        const int sc = BtScoreFont(f, fnm, sizeof(fnm), &dyn);
+                        if (sc > bestScore)
+                        {
+                            bestScore = sc;
+                            best = f;
+                            bestDyn = dyn;
+                            snprintf(bestNm, sizeof(bestNm), "%s", fnm);
+                        }
+                    }
+                }
             }
         }
     }
-    if (g_mResGetBuiltin && g_kUnityFont && ir::Api().il2cpp_string_new)
+
+    if ((!best || bestScore < 0) && g_mResGetBuiltin && g_kUnityFont && ir::Api().il2cpp_string_new)
     {
-        Il2CppObject *fType = BtTypeOf(g_kUnityFont);
-        Il2CppString *s = ir::Api().il2cpp_string_new("Arial.ttf");
-        if (fType && s)
+        static const char *const kBuiltins[2] = { "Arial.ttf", "LegacyRuntime.ttf" };
+        if (Il2CppObject *fType = BtTypeOf(g_kUnityFont))
         {
-            void *a[2] = { fType, s };
-            Il2CppObject *f = ir::Invoke(g_mResGetBuiltin, nullptr, a);
-            if (BtMonoAlive(f)) { g_cachedUiFont = f; return f; }
+            for (int i = 0; i < 2; ++i)
+            {
+                Il2CppString *s = ir::Api().il2cpp_string_new(kBuiltins[i]);
+                if (!s) continue;
+                void *a[2] = { fType, s };
+                Il2CppObject *f = ir::Invoke(g_mResGetBuiltin, nullptr, a);
+                if (BtMonoAlive(f))
+                {
+                    char fnm[96] = { 0 };
+                    bool dyn = false;
+                    const int sc = BtScoreFont(f, fnm, sizeof(fnm), &dyn);
+                    if (sc > bestScore)
+                    {
+                        bestScore = sc;
+                        best = f;
+                        bestDyn = dyn;
+                        snprintf(bestNm, sizeof(bestNm), "%s", fnm[0] ? fnm : kBuiltins[i]);
+                    }
+                }
+            }
         }
     }
+
+    if (BtMonoAlive(best))
+    {
+        g_cachedUiFont = best;
+        g_cachedUiFontExact = (bestScore >= 300); // 命中 Bender/Novecento/DIN 等数字字体即视为精确
+        snprintf(g_cachedUiFontName, sizeof(g_cachedUiFontName), "%s", bestNm[0] ? bestNm : "(unnamed)");
+        Log("[bt] 怪物血条选定字体(扫描): %s (ptr=%p dyn=%d score=%d)", g_cachedUiFontName, best, bestDyn ? 1 : 0, bestScore);
+        return best;
+    }
     return nullptr;
+}
+
+static bool BtCheckAutoChess()
+{
+    void *bc = g_bcCached;
+    if (!BcReadable(bc) || !g_bcCls)
+    {
+        InterlockedExchange(&g_inAutoChess, 0);
+        return false;
+    }
+    if (!g_mBcIsAutoChess)
+        g_mBcIsAutoChess = BtFindNonGenMethod(g_bcCls, "get_isAutoChessMode", 0);
+    bool inAc = false;
+    if (g_mBcIsAutoChess)
+    {
+        Il2CppObject *r = ir::Invoke(g_mBcIsAutoChess, bc, nullptr);
+        if (r) inAc = UnboxBool(r);
+    }
+    InterlockedExchange(&g_inAutoChess, inAc ? 1 : 0);
+    return inAc;
 }
 
 static void BtSetCompGoActive(void *comp, bool active)
@@ -1834,6 +2108,16 @@ static void DetourEnemyHpUpdate(void *self, void *mi)
                 EnsureEnemyHpText(self);
             else
             {
+                if (g_mTextGetFont && g_mTextSetFont)
+                {
+                    Il2CppObject *curFont = ir::Invoke(g_mTextGetFont, txt, nullptr);
+                    void *wantFont = BtGetUiFont();
+                    if (BtMonoAlive(wantFont) && (!BtMonoAlive(curFont) || curFont != wantFont))
+                    {
+                        void *fa[1] = { wantFont };
+                        ir::Invoke(g_mTextSetFont, txt, fa);
+                    }
+                }
                 *(int *)((char *)self + 0x30) = 0; // TextMode.A_SLASH_B
                 BtSetCompGoActive(txt, true);
             }
@@ -2020,13 +2304,12 @@ void ArkBattleReady()
     }
     if (g_attrCls) g_mGetValue = ir::ClassMethod(g_attrCls, "GetValue", 1);
 
-    // 攻速：统一到攻击间隔公式（BattleFormula.CalculateAttackInterval）
+    // 攻速：挂在实例方法 Entity.get_attackTime() 上，确保只对我方生效、不影响敌方
     {
-        Il2CppClass *kf = FindClassEx("Torappu.Battle.BattleFormula", "Torappu.Battle", "BattleFormula");
-        g_mCalcAtkInterval = kf ? ir::ClassMethod(kf, "CalculateAttackInterval", 2) : nullptr;
-        void *fn = g_mCalcAtkInterval ? *(void **)g_mCalcAtkInterval : nullptr;
-        if (fn) g_origCalcAtkInterval = il2cpp::hook::Detour(fn, (void *)DetourCalcAtkInterval);
-        Log("[bt] 攻速间隔钩子 = %p (class=%p fn=%p)", g_origCalcAtkInterval, (void *)kf, fn);
+        g_mEntAtkTime = entCls ? ir::ClassMethod(entCls, "get_attackTime", 0) : nullptr;
+        void *fn = g_mEntAtkTime ? *(void **)g_mEntAtkTime : nullptr;
+        if (fn) g_origEntAtkTime = il2cpp::hook::Detour(fn, (void *)DetourEntityAtkTime);
+        Log("[bt] 攻速间隔钩子(仅我方) = %p (Entity=%p fn=%p)", g_origEntAtkTime, (void *)entCls, fn);
     }
     if (g_chCls)
     {
@@ -2091,6 +2374,25 @@ void ArkBattleReady()
     }
     Log("[bt] 费用钩子: bcGet=%p bcSet=%p bcEnough=%p mgrSet=%p mgrEnough=%p",
         g_origGetCost, g_origSetCost, g_origBcIsCostEnough, g_origMgrSetCost, g_origMgrIsCostEnough);
+
+    // 无限部署位 + 蓝门漏怪不掉血
+    if (g_bcCls)
+    {
+        MethodInfo *mGetLim = ir::ClassMethod(g_bcCls, "GetNumCharacterLimit", 1);
+        MethodInfo *mGetRem = ir::ClassMethod(g_bcCls, "GetRemainingAvailableCharacterCnt", 1);
+        MethodInfo *mModLim = ir::ClassMethod(g_bcCls, "ModifyCharacterLimit", 3);
+        MethodInfo *mModLp  = ir::ClassMethod(g_bcCls, "ModifyLifePoint", 4);
+        if (mGetLim && *(void **)mGetLim && !g_origGetCharLimit)
+            g_origGetCharLimit = il2cpp::hook::Detour(*(void **)mGetLim, (void *)DetourGetCharLimit);
+        if (mGetRem && *(void **)mGetRem && !g_origGetRemCharCnt)
+            g_origGetRemCharCnt = il2cpp::hook::Detour(*(void **)mGetRem, (void *)DetourGetRemCharCnt);
+        if (mModLim && *(void **)mModLim && !g_origModifyCharLimit)
+            g_origModifyCharLimit = il2cpp::hook::Detour(*(void **)mModLim, (void *)DetourModifyCharLimit);
+        if (mModLp && *(void **)mModLp && !g_origModifyLifePoint)
+            g_origModifyLifePoint = il2cpp::hook::Detour(*(void **)mModLp, (void *)DetourModifyLifePoint);
+        Log("[bt] 部署位/蓝门钩子: getLim=%p getRem=%p modLim=%p modLp=%p",
+            g_origGetCharLimit, g_origGetRemCharCnt, g_origModifyCharLimit, g_origModifyLifePoint);
+    }
     if (g_mGetSp && !g_origGetSp)
     {
         void *fn = *(void **)g_mGetSp;
@@ -2264,8 +2566,21 @@ void ArkBattleReady()
             g_mRtSetAnchoredPos = BtFindNonGenMethod(g_kUnityRectTf, "set_anchoredPosition", 1);
             g_mRtSetSizeDelta   = BtFindNonGenMethod(g_kUnityRectTf, "set_sizeDelta", 1);
         }
-        if (g_kUnityObj) g_mObjFindOfType = BtFindNonGenMethod(g_kUnityObj, "FindObjectOfType", 1);
-        if (g_kUnityRes) g_mResGetBuiltin = BtFindNonGenMethod(g_kUnityRes, "GetBuiltinResource", 2);
+        if (g_kUnityObj)
+        {
+            g_mObjFindOfType = BtFindNonGenMethod(g_kUnityObj, "FindObjectOfType", 1);
+            g_mObjGetName    = BtFindNonGenMethod(g_kUnityObj, "get_name", 0);
+        }
+        if (g_kUnityRes)
+        {
+            g_mResGetBuiltin = BtFindNonGenMethod(g_kUnityRes, "GetBuiltinResource", 2);
+            g_mResFindAll    = BtFindNonGenMethod(g_kUnityRes, "FindObjectsOfTypeAll", 1);
+        }
+        if (g_kUnityFont)
+        {
+            g_mFontGetDynamic = BtFindNonGenMethod(g_kUnityFont, "get_dynamic", 0);
+            g_mFontHasChar    = BtFindNonGenMethod(g_kUnityFont, "HasCharacter", 1);
+        }
         if (g_kUiText)
         {
             g_mTextGetFont     = BtFindNonGenMethod(g_kUiText, "get_font", 0);
@@ -2446,6 +2761,7 @@ void ArkBattlePump()
             ClearPlayerAndCacheTables();
             ClearEnemyTable();               // 含 ArkGcUnpin
             g_cachedUiFont = nullptr;
+            g_cachedUiFontExact = false;
             memset(g_autoSkCdUid, 0, sizeof(g_autoSkCdUid));
             memset(g_autoSkCdTick, 0, sizeof(g_autoSkCdTick));
         }
@@ -2535,37 +2851,55 @@ void ArkBattlePump()
         }
     }
 
-    // 立即胜利：进入普通关卡后按完美结算
+    // 周期性刷新卫戍协议状态标记（供 HTTP 状态接口与立即胜利拦截使用）
+    {
+        static unsigned long s_lastAcChk = 0;
+        const unsigned long nowAc = GetTickCount();
+        if (nowAc - s_lastAcChk >= 500)
+        {
+            s_lastAcChk = nowAc;
+            BtCheckAutoChess();
+        }
+    }
+
+    // 立即胜利：进入普通关卡后按完美结算（卫戍协议中禁止调用，防止破坏状态机）
     if (InterlockedExchange(&g_winReq, 0))
     {
-        static unsigned long s_lastWin = 0;
-        void *bc = g_bcCached;
-        const unsigned long now = GetTickCount();
-        bool finished = false;
-        const bool bcAlive = BcReadable(bc);
-        if (bcAlive)
+        if (BtCheckAutoChess())
         {
-            MethodInfo *mf = ir::ClassMethod(g_bcCls, "get_isFinished", 0);
-            if (mf)
+            Log("[bt] 立即胜利已拦截：当前处于卫戍协议，禁止调用普通关卡结算（请改用杀戮光环）");
+        }
+        else
+        {
+            static unsigned long s_lastWin = 0;
+            void *bc = g_bcCached;
+            const unsigned long now = GetTickCount();
+            bool finished = false;
+            const bool bcAlive = BcReadable(bc);
+            if (bcAlive)
             {
-                Il2CppObject *r = ir::Invoke(mf, bc, nullptr);
-                finished = r ? UnboxBool(r) : false;
+                MethodInfo *mf = ir::ClassMethod(g_bcCls, "get_isFinished", 0);
+                if (mf)
+                {
+                    Il2CppObject *r = ir::Invoke(mf, bc, nullptr);
+                    finished = r ? UnboxBool(r) : false;
+                }
             }
+            if (bcAlive && !finished && (now - s_lastWin) > 1500 && g_mMarkWin && g_mFinish)
+            {
+                s_lastWin = now;
+                int on = 1;
+                void *ma[1] = { &on };
+                ir::Invoke(g_mMarkWin, bc, ma);
+                int result = 1, silent = 0;
+                void *fa[3] = { &result, &silent, nullptr };
+                ir::Invoke(g_mFinish, bc, fa);
+                MethodInfo *mDo = ir::ClassMethod(g_bcCls, "_DoFinishGame", 2);
+                if (mDo) { int r2 = 1, s2 = 0; void *da[2] = { &r2, &s2 }; ir::Invoke(mDo, bc, da); }
+                Log("[bt] 立即胜利：bc=%p 已调用结算", bc);
+            }
+            else Log("[bt] 立即胜利未执行：bc=%p finished=%d", bc, (int)finished);
         }
-        if (bcAlive && !finished && (now - s_lastWin) > 1500 && g_mMarkWin && g_mFinish)
-        {
-            s_lastWin = now;
-            int on = 1;
-            void *ma[1] = { &on };
-            ir::Invoke(g_mMarkWin, bc, ma);
-            int result = 1, silent = 0;
-            void *fa[3] = { &result, &silent, nullptr };
-            ir::Invoke(g_mFinish, bc, fa);
-            MethodInfo *mDo = ir::ClassMethod(g_bcCls, "_DoFinishGame", 2);
-            if (mDo) { int r2 = 1, s2 = 0; void *da[2] = { &r2, &s2 }; ir::Invoke(mDo, bc, da); }
-            Log("[bt] 立即胜利：bc=%p 已调用结算", bc);
-        }
-        else Log("[bt] 立即胜利未执行：bc=%p finished=%d", bc, (int)finished);
     }
 }
 
@@ -2575,19 +2909,19 @@ int ArkBattleStateJson(char *out, int cap)
     if (!out || cap <= 0) return 0;
     const int n = snprintf(out, cap,
         "{\"inv\":%d,\"sp\":%d,\"cards\":%d,\"cost\":%d,\"redeploy\":%d,\"anyDeploy\":%d,"
-        "\"autoSkill\":%d,\"enemyHpNum\":%d,"
+        "\"autoSkill\":%d,\"enemyHpNum\":%d,\"infLimit\":%d,\"noLeak\":%d,"
         "\"atkOn\":%d,\"atk\":%.2f,\"defOn\":%d,\"def\":%.2f,"
         "\"resOn\":%d,\"res\":%.1f,\"speedOn\":%d,\"speed\":%.2f,"
         "\"aspdOn\":%d,\"aspd\":%.2f,"
         "\"atkAbs\":%.0f,\"defAbs\":%.0f,\"aspdAbs\":%.0f,"
-        "\"st\":{\"ch\":%d,\"en\":%d,\"bc\":%d}}",
+        "\"st\":{\"ch\":%d,\"en\":%d,\"bc\":%d,\"ac\":%d}}",
         (int)g_inv, (int)g_infSp, (int)g_infCard, (int)g_zeroCost, (int)g_noRedeploy, (int)g_anyDeploy,
-        (int)g_autoSkill, (int)g_enemyHpNum,
+        (int)g_autoSkill, (int)g_enemyHpNum, (int)g_infLimit, (int)g_noLeak,
         (int)g_atkOn, g_atkMul, (int)g_defOn, g_defMul,
         (int)g_resOn, g_resVal, (int)g_speedOn, g_speed,
         (int)g_aspdOn, g_aspdMul,
         g_atkAbs, g_defAbs, g_aspdAbs,
-        (int)g_playerCharN, (int)g_enemyN, (int)(BcReadable(g_bcCached) ? 1 : 0));
+        (int)g_playerCharN, (int)g_enemyN, (int)(BcReadable(g_bcCached) ? 1 : 0), (int)g_inAutoChess);
     return n > 0 ? n : 0;
 }
 
@@ -2618,7 +2952,9 @@ void ArkBattleSet(const char *key, float v)
     }
     else if (!strcmp(key, "anyDeploy")) { InterlockedExchange(&g_anyDeploy, v > 0.5f ? 1 : 0); }
     else if (!strcmp(key, "autoSkill")) { InterlockedExchange(&g_autoSkill, v > 0.5f ? 1 : 0); }
-    else if (!strcmp(key, "enemyHpNum")){ InterlockedExchange(&g_enemyHpNum, v > 0.5f ? 1 : 0); }
+    else if (!strcmp(key, "enemyHpNum")){ const int on = v > 0.5f ? 1 : 0; InterlockedExchange(&g_enemyHpNum, on); if (on) { g_cachedUiFont = nullptr; g_cachedUiFontExact = false; } }
+    else if (!strcmp(key, "infLimit"))  { InterlockedExchange(&g_infLimit, v > 0.5f ? 1 : 0); InterlockedExchange(&g_cardNotify, 6); }
+    else if (!strcmp(key, "noLeak"))    { InterlockedExchange(&g_noLeak, v > 0.5f ? 1 : 0); }
     else if (!strcmp(key, "atkOn"))    { InterlockedExchange(&g_atkOn, v > 0.5f ? 1 : 0); }
     else if (!strcmp(key, "defOn"))    { InterlockedExchange(&g_defOn, v > 0.5f ? 1 : 0); }
     else if (!strcmp(key, "resOn"))    { InterlockedExchange(&g_resOn, v > 0.5f ? 1 : 0); }
@@ -2656,11 +2992,22 @@ void ArkBattleKillAura()
     Log("[bt] 收到杀戮请求（HTTP → battle_tools）");
     InterlockedExchange(&g_killReq, 1);
 }
+bool ArkBattleInAutoChess()
+{
+    return InterlockedCompareExchange(&g_inAutoChess, 0, 0) != 0;
+}
+
 void ArkBattleInstantWin()
 {
+    if (ArkBattleInAutoChess())
+    {
+        Log("[bt] 立即胜利请求已在入口拦截（当前处于卫戍协议）");
+        return;
+    }
     Log("[bt] 收到立即胜利请求（HTTP → battle_tools）");
     InterlockedExchange(&g_winReq, 1);
 }
+
 
 // ---------------------------------------------------------------- 卫戍主题覆写开关
 // 必须定义在匿名 namespace 之外，否则内部链接，别的编译单元链接不到。

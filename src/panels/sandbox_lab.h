@@ -22,3 +22,8 @@ int ArkWebSbDeployChar(const char *charId, int phase, int level, int pot, int sk
                        int row, int col, int dir, int team, const char *skinId,
                        const char *equipId, int equipLv, char *out, int cap);
 int ArkWebSbCastSkill(uint32_t uid, const char *uidsCsv, const char *action, char *out, int cap);
+int ArkWebSbUnitAction(uint32_t uid, const char *action, char *out, int cap);
+
+int ArkWebSbCwStateJson(char *out, int cap);
+int ArkWebSbCwPlan(const char *routesStr, const char *wavesStr, int blockOrig, int loop, int startNow, char *out, int cap);
+int ArkWebSbCwCtrl(const char *action, const char *testEntry, const char *testRoute, char *out, int cap);

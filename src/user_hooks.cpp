@@ -55,6 +55,7 @@
 #include "panels/rogue_lab.h"
 #include "panels/visual_lab.h"
 #include "panels/sandbox_lab.h"
+#include "panels/autochess_lab.h"
 #include "panels/graft_lab.h"
 #include "panels/battle_tools.h"
 #include "panels/deploy_web.h"
@@ -164,6 +165,7 @@ void Mod_OnReady()
     {
         ArkBattleReady();
         ArkSandboxReady();
+        ArkAcLabReady();
     }
 
     ArkWebStart(8791);   // 局域网网页控制台
@@ -212,6 +214,7 @@ void Mod_OnTick()
     ArkRogueTick();    // 集成战略：主题/目录补加载 & 活跃主题探测
     ArkVisualTick();   // 视觉/帧率：主界面背景与主题目录加载
     ArkSandboxTick();  // 战斗沙盒
+    ArkAcLabTick();    // 卫戍普通关测试与空降
     ArkGraftTick();    // 技能缝合 & 试玩：干员元数据查询
 
     // ---- 示例：每秒读一次单例里的字段，只在值变化时打日志（★ 必须限流）----
@@ -250,6 +253,7 @@ void Mod_OnGameThread()
     ArkDeployPump();   // 部署实验：游戏线程上跑
     ArkVisualPump();   // 视觉/帧率：游戏线程调 FPS/热切主界面
     ArkSandboxPump();  // 战斗沙盒：游戏线程执行打桩/Buff/快照采样
+    ArkAcLabPump();    // 卫戍实验室：游戏线程加载目录/回合数值/空降特质
 }
 
 // 渲染线程，在面板 TabBar 里追加你自己的 tab

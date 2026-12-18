@@ -100,6 +100,7 @@ $units = [ordered]@{
     "panel_rogue_lab"       = @{ src = "src/panels/rogue_lab.cpp";                     cc = $CXX; fl = $CXXFLAGS }
     "panel_visual_lab"      = @{ src = "src/panels/visual_lab.cpp";                    cc = $CXX; fl = $CXXFLAGS }
     "panel_sandbox_lab"     = @{ src = "src/panels/sandbox_lab.cpp";                   cc = $CXX; fl = $CXXFLAGS }
+    "panel_autochess_lab"   = @{ src = "src/panels/autochess_lab.cpp";                 cc = $CXX; fl = $CXXFLAGS }
     "panel_graft_lab"       = @{ src = "src/panels/graft_lab.cpp";                     cc = $CXX; fl = $CXXFLAGS }
     "panel_deploy_web"      = @{ src = "src/panels/deploy_web.cpp";                    cc = $CXX; fl = $CXXFLAGS }
     "panel_battle_tools"    = @{ src = "src/panels/battle_tools.cpp";                  cc = $CXX; fl = $CXXFLAGS }

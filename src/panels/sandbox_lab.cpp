@@ -24,6 +24,7 @@
 #include "panels/deploy_lab.h"
 #include "panels/graft_lab.h"
 #include "panels/sandbox_lab.h"
+#include "panels/autochess_lab.h"
 
 /*@NSALIAS@*/namespace ir = il2cpp::runtime;
 
@@ -193,7 +194,7 @@ static bool SInherits(void *obj, Il2CppClass *base)
 }
 
 // ---------------------------------------------------------------- 数据结构
-#define SB_MAX_TILES   (24 * 24)
+#define SB_MAX_TILES   (64 * 48)
 #define SB_MAX_UNITS   96
 #define SB_MAX_DPS     64
 #define SB_MAX_UIDS    128
@@ -323,7 +324,15 @@ struct SbCastSkillReq
     char action[24];     // "cast" | "cast_all" | "auto_on" | "auto_off" | "auto_toggle" | "auto_all_on" | "auto_clear"
 };
 
+struct SbUnitActReq
+{
+    volatile LONG pending;
+    uint32_t uid;
+    char action[24];     // "retreat" | "delete"
+};
+
 static SbCastSkillReq g_castSkillReq = { 0 };
+static SbUnitActReq   g_unitActReq   = { 0 };
 static uint32_t       g_sbAutoSkillUids[64] = { 0 };
 static int            g_sbAutoSkillN = 0;
 
@@ -414,6 +423,11 @@ static MethodInfo *g_mAttrGetVal        = nullptr;
 static MethodInfo *g_mAttrOverwriteRaw  = nullptr;
 static MethodInfo *g_mAttrGetFlag       = nullptr;
 static MethodInfo *g_mAttrGetCombo      = nullptr;
+static MethodInfo *g_mBcIsAutoChess     = nullptr;
+static Il2CppClass *g_kAcGameMgr        = nullptr;
+static MethodInfo *g_mAcGetPlayerArea   = nullptr;
+static MethodInfo *g_mAcGetAreaRects    = nullptr;
+static MethodInfo *g_mAcInArea          = nullptr;
 static MethodInfo *g_mSetHpDirectly       = nullptr;
 static MethodInfo *g_mIsPlayerChar        = nullptr;
 static MethodInfo *g_mIsToken             = nullptr;
@@ -437,6 +451,7 @@ static MethodInfo *g_mSkillIsAffect       = nullptr;
 static MethodInfo *g_mSkillDataSpCost     = nullptr;
 static MethodInfo *g_mBcCreateRuntimeInst = nullptr;
 static MethodInfo *g_mBcGetDeck           = nullptr;
+static MethodInfo *g_mBcWithdraw          = nullptr;
 static MethodInfo *g_mCharDbTryGet        = nullptr;
 static MethodInfo *g_mCharDbTryGetAlt     = nullptr;
 static MethodInfo *g_mAdvCharInstCtor     = nullptr;
@@ -667,11 +682,115 @@ static int           g_dpsN = 0;
 // 小地图快照
 static void         *g_tileMapBc = nullptr;
 static int           g_mapW = 0, g_mapH = 0;
+static uint32_t      g_tileVer = 0;
+static unsigned long g_tileLastSampleMs = 0;
+static unsigned long g_tileFirstSampleMs = 0;
+static int           g_tileHasValidTerrain = 0;
+static int           g_mapIsAutoChess = 0;
+static int           g_mapViewValid = 0;
+static int           g_mapViewR0 = 0, g_mapViewR1 = 0, g_mapViewC0 = 0, g_mapViewC1 = 0;
 static SbTileSnap    g_tiles[SB_MAX_TILES];
+static SbTileSnap    g_tmpTiles[SB_MAX_TILES];
 static SbUnitSnap    g_units[SB_MAX_UNITS];
 static int           g_unitN = 0;
 static SbStageEnemy  g_stageEnemies[SB_STAGE_EN_MAX];
 static int           g_stageEnemyN = 0;
+
+// 本关原版路线快照 + 自定义波次引擎状态
+#define SB_STAGE_ROUTE_MAX 32
+#define SB_ROUTE_CP_MAX    32
+struct SbRouteCpSnap { int type; float time; int row; int col; };
+struct SbStageRoute
+{
+    int           motion; // 0=WALK, 1=FLY
+    int           allowDiag;
+    int           startR, startC;
+    int           endR, endC;
+    int           cpN;
+    SbRouteCpSnap cps[SB_ROUTE_CP_MAX];
+};
+static SbStageRoute  g_stageRoutes[SB_STAGE_ROUTE_MAX];
+static int           g_stageRouteN = 0;
+
+#define CW_MAX_ROUTES   24
+#define CW_MAX_CPS      20
+#define CW_MAX_WAVES    32
+#define CW_MAX_ENTRIES  64
+#define CW_MAX_ALIVE    512
+#define CW_MAX_PRELOAD  96
+struct SbCwCp { int row; int col; float waitSec; int act; /* 0=MOVE, 1=TEL_IN, 2=TEL_OUT */ };
+struct SbCwRouteDef
+{
+    int    motion;    // -1=跟随敌人, 0=WALK, 1=FLY
+    int    allowDiag; // 0/1
+    int    startR, startC;
+    int    endR, endC;
+    int    cpN;
+    SbCwCp cps[CW_MAX_CPS];
+};
+struct SbCwEntryDef
+{
+    char  enemyKey[64];
+    int   count;
+    float intervalSec;
+    float delaySec;
+    int   routeType; // 0=原版路线, 1=自定义路线
+    int   routeIdx;
+    int   level;     // -1=本关/默认, 0..5=指定等级
+    float hpMul;
+    float atkMul;
+    float defMul;
+    float resOvr;    // <0=原版, 0..100=覆写
+    float spdMul;
+    int   motionOvr; // -1=跟随路线/敌人, 0=WALK, 1=FLY
+    float absHp;     // >=0 时直接覆写目标最大生命（卫戍回合导入）
+    float absAtk;    // >=0 时直接覆写攻击力
+    float absDef;    // >=0 时直接覆写防御力
+    float absRes;    // >=0 时直接覆写法术抗性
+    float absSpd;    // >=0 时直接覆写移速
+    int   spawned;   // 运行期已刷数
+};
+struct SbCwWaveDef
+{
+    float        delaySec;
+    int          waitClear;
+    int          entryN;
+    SbCwEntryDef entries[CW_MAX_ENTRIES];
+};
+static SbCwRouteDef  g_cwRoutes[CW_MAX_ROUTES];
+static int           g_cwRouteN = 0;
+static SbCwWaveDef   g_cwWaves[CW_MAX_WAVES];
+static int           g_cwWaveN = 0;
+static int           g_cwBlockOrig = 1;
+static int           g_cwLoop = 0;
+static volatile LONG g_cwState = 0; // 0=IDLE, 1=PRELOADING, 2=RUNNING, 3=PAUSED, 4=FINISHED
+static int           g_cwCurWave = 0;
+static float         g_cwWaveElapsed = 0.0f;
+static int           g_cwLastTick = 0;
+static int           g_cwTotalToSpawn = 0;
+static int           g_cwTotalSpawned = 0;
+static int           g_cwLoopCount = 0;
+static uint32_t      g_cwAliveUids[CW_MAX_ALIVE];
+static int           g_cwAliveN = 0;
+static uint32_t      g_cwWaveUids[CW_MAX_ALIVE];
+static int           g_cwWaveUidN = 0;
+static char          g_cwPreKeys[CW_MAX_PRELOAD][64];
+static int           g_cwPreN = 0;
+static int           g_cwPreIdx = 0;
+static void         *g_cwPreRes = nullptr;
+static uint32_t      g_cwPrePin = 0;
+static unsigned long g_cwPreSince = 0;
+static int           g_cwPreStartTest = 0;
+static char          g_cwLoadedKeys[CW_MAX_PRELOAD][64];
+static int           g_cwLoadedN = 0;
+static volatile LONG g_cwCmdPending = 0; // 1=start,2=pause,3=resume,4=stop,5=next_wave,6=clear_spawned,7=test_one
+static SbCwEntryDef  g_cwTestEntry;
+static SbCwRouteDef  g_cwTestRoute;
+static int           g_cwTestHasCustomRoute = 0;
+static char          g_cwMsg[160] = "就绪：选择原版或手绘路线，编排波次后点击开始出怪";
+static void          CwOnNewBattle();
+static void          MaintainCustomWaves();
+
 static volatile LONG g_inSbPump = 0;
 static volatile LONG g_sbMsgSeq = 0;
 static volatile LONG g_sbSafeTick = 0;
@@ -902,9 +1021,17 @@ static void OnNewBattle(void *bc)
     g_tileMapBc = nullptr;
     g_mapW = 0;
     g_mapH = 0;
+    g_tileHasValidTerrain = 0;
+    g_tileFirstSampleMs = 0;
+    g_tileLastSampleMs = 0;
+    g_mapIsAutoChess = 0;
+    g_mapViewValid = 0;
+    g_tileVer++;
     g_unitN = 0;
     g_stageEnemyN = 0;
+    g_stageRouteN = 0;
     SbUnlock();
+    CwOnNewBattle();
 
     if (g_duelOn) InterlockedExchange(&g_wavePaused, 1);
     if (g_wavePaused) InterlockedExchange(&g_waveBlockSyncReq, 1);
@@ -4575,20 +4702,22 @@ static void ExecuteDuelTeamReqOnGameThread(const SbDuelTeamReq &req)
 static void ExecuteDuelStatsReqOnGameThread(const SbDuelStatsReq &req)
 {
     void *u = FindUnitByUid(req.uid);
-    if (!u || !SInherits(u, g_kChar))
+    const bool isChar  = u && SInherits(u, g_kChar);
+    const bool isEnemy = u && SInherits(u, g_kEnemy);
+    if (!isChar && !isEnemy)
     {
-        SetSbMsg("修改属性失败：未找到对应干员");
+        SetSbMsg("修改属性失败：未找到对应单位");
         return;
     }
     char id[48], nm[64];
-    ReadEntityName(u, id, sizeof(id), nm, sizeof(nm), false);
+    ReadEntityName(u, id, sizeof(id), nm, sizeof(nm), isEnemy);
 
     if (req.reset)
     {
         RestoreUnitOrigStats(u);
-        if (g_duelOn && GetUnitDuelFaction(u) > 0 && g_duelHpMul > 1.01f)
+        if (isChar && g_duelOn && GetUnitDuelFaction(u) > 0 && g_duelHpMul > 1.01f)
             ApplyDuelHpAndSp(u, g_duelHpMul, -1);
-        SyncDuelCardStatsForUnit(u);
+        if (isChar) SyncDuelCardStatsForUnit(u);
         char msg[128];
         snprintf(msg, sizeof(msg), "%s 已恢复原版四维属性", nm[0] ? nm : id);
         SetSbMsg(msg);
@@ -4603,8 +4732,8 @@ static void ExecuteDuelStatsReqOnGameThread(const SbDuelStatsReq &req)
     if (req.def >= 0.0) { st->hasDef = 1; st->def = req.def; }
     if (req.res >= 0.0) { st->hasRes = 1; st->res = req.res; }
 
-    ApplyUnitStatsNow(u, st, (g_duelOn && GetUnitDuelFaction(u) > 0) ? g_duelHpMul : 1.0f, req.hp >= 1.0);
-    SyncDuelCardStatsForUnit(u);
+    ApplyUnitStatsNow(u, st, (isChar && g_duelOn && GetUnitDuelFaction(u) > 0) ? g_duelHpMul : 1.0f, req.hp >= 1.0);
+    if (isChar) SyncDuelCardStatsForUnit(u);
 
     char msg[160];
     snprintf(msg, sizeof(msg), "已更新 %s 四维（HP=%.0f 攻=%.0f 防=%.0f 抗=%.0f）",
@@ -4615,6 +4744,74 @@ static void ExecuteDuelStatsReqOnGameThread(const SbDuelStatsReq &req)
              st->hasRes ? st->res : st->origRes);
     SetSbMsg(msg);
     Log("[sb] %s uid=%u", msg, req.uid);
+}
+
+static void ExecuteUnitActReqOnGameThread(const SbUnitActReq &req)
+{
+    void *u = FindUnitByUid(req.uid);
+    if (!SObjReadable(u))
+    {
+        SetSbMsg("操作失败：未找到该单位（可能已退场）");
+        return;
+    }
+    const bool isChar  = SInherits(u, g_kChar);
+    const bool isEnemy = SInherits(u, g_kEnemy);
+    char id[48] = { 0 }, nm[64] = { 0 };
+    ReadEntityName(u, id, sizeof(id), nm, sizeof(nm), isEnemy);
+    const char *label = nm[0] ? nm : (id[0] ? id : "单位");
+
+    // 清理该单位的木桩跟踪与斗蛐蛐状态
+    for (int i = 0; i < SB_MAX_DUMMIES; ++i)
+        if (g_dummies[i].active && g_dummies[i].uid == req.uid)
+            g_dummies[i].active = 0;
+    ClearUnitDuelState(req.uid);
+
+    if (!strcmp(req.action, "retreat") && isChar)
+    {
+        bool ok = false;
+        void *bc = SReadSingleton(g_kBc);
+        if (SMonoAlive(bc) && g_mBcWithdraw)
+        {
+            void *a[1] = { u };
+            Il2CppObject *r = ir::Invoke(g_mBcWithdraw, bc, a);
+            if (r && ir::Api().il2cpp_object_unbox)
+            {
+                const unsigned char *bp = (const unsigned char *)ir::Api().il2cpp_object_unbox(r);
+                if (bp && *bp) ok = true;
+            }
+        }
+        if (!ok && g_mSuicide)
+        {
+            bool bTrue = true;
+            void *a[2] = { &bTrue, &bTrue };
+            ir::Invoke(g_mSuicide, u, a);
+            ok = true;
+        }
+        char msg[128];
+        snprintf(msg, sizeof(msg), ok ? "已撤退干员：%s" : "撤退干员失败：%s", label);
+        SetSbMsg(msg);
+        Log("[sb] %s uid=%u", msg, req.uid);
+        return;
+    }
+
+    if (!strcmp(req.action, "delete"))
+    {
+        if (g_mSuicide)
+        {
+            bool bTrue = true;
+            void *a[2] = { &bTrue, &bTrue };
+            ir::Invoke(g_mSuicide, u, a);
+            char msg[128];
+            snprintf(msg, sizeof(msg), "已删除单位：%s", label);
+            SetSbMsg(msg);
+            Log("[sb] %s uid=%u", msg, req.uid);
+        }
+        else
+        {
+            SetSbMsg("删除失败：未找到退场接口");
+        }
+        return;
+    }
 }
 
 static void ExecuteDuelActReqOnGameThread(const SbDuelActReq &req)
@@ -5207,6 +5404,21 @@ static void FinishDeployRuntimeChar()
             Il2CppObject *charCard = api.il2cpp_object_new(g_kDeckCharCard);
             if (charCard)
             {
+                // 卫戍空降需要把 BattleCharacterData.cardUid (+0x6C) 设为 < 2^24 的小正整数：
+                // 原生 Rune.VerifyCharacterCardUid 用 float blackboard("card_uid") 转 int32 与 uint32 比对，
+                // 若用默认的 0x800DBBxx (>2^31) 会既丢 float32 精度又触发 movsxd 符号扩展，导致特质符文验证失败！
+                if (ArkAcLabHasPendingAirdropFor(req.charId))
+                {
+                    static uint32_t s_acSafeCardUid = 900000;
+                    uint32_t safeUid = ++s_acSafeCardUid;
+                    if (safeUid > 999999) { s_acSafeCardUid = 900001; safeUid = 900001; }
+                    *(uint32_t *)((char *)g_pendCharBcd + 0x6C) = safeUid;
+                    if (SObjReadable(g_pendCharTokBcd))
+                        *(uint32_t *)((char *)g_pendCharTokBcd + 0xA0) = safeUid;
+                    for (int eti = 0; eti < g_pendCharExtraTokN && eti < 6; ++eti)
+                        if (SObjReadable(g_pendCharExtraTokBcds[eti]))
+                            *(uint32_t *)((char *)g_pendCharExtraTokBcds[eti] + 0xA0) = safeUid;
+                }
                 void *ca[2] = { g_pendCharBcd, deck };
                 ir::Invoke(g_mCharCardCtor, charCard, ca);
                 if (g_mCharCardInit)
@@ -5274,6 +5486,10 @@ static void FinishDeployRuntimeChar()
                     if (mClr) ir::Invoke(mClr, deckMods, nullptr);
                 }
 
+                // 若为卫戍空降，在 Deck.SpawnCharacterOrToken 触发 Character.Init -> RuneManager.PreprocessCharacter
+                // 之前注入带精确 cardUid + playerSideMask 的特质符文！
+                ArkAcLabBeforeCharSpawn(bcdUid, pSide, req.charId);
+
                 // spawnManually=true（触发维什戴尔/缄默德克萨斯/麒麟夜刀/焰狐龙梓兰等部署即触发天赋/技能）
                 // freely=true（免扣费） + dontUpdateState=false（执行 Card.Draw 与 _TryGetToken -> TokenCard.OnHostSpawned）
                 int prevDeployFac = g_deployInheritFac;
@@ -5329,6 +5545,9 @@ static void FinishDeployRuntimeChar()
         SetUnitDuelFaction(ch, req.team, 0);
     else if (g_duelOn && g_duelPhase == 1)
         SyncEntityLayerToSide(ch, 1);
+
+    // 若本次部署来自卫戍空降棋子请求，立即挂载特质符文与盟约归属
+    ArkAcLabOnCharDeployed(ch, req.charId);
 
     char id[48], nm[64];
     ReadEntityName(ch, id, sizeof(id), nm, sizeof(nm), false);
@@ -5786,6 +6005,16 @@ static void ExecuteDeployCharReqOnGameThread(const SbDeployCharReq &req)
             if (ts) { void *a1[1] = { ts }; pushPath(ir::Invoke(g_mTokResPath, nullptr, a1)); }
         }
     }
+    // 预加载卫戍空降棋子特质所需的 GlobalBuff 预制体（battle/prefabs/[uc]globalbuffs/<key>）
+    {
+        char acExtra[8][160];
+        int acExtraN = ArkAcLabCollectExtraPreloadPaths(req.charId, acExtra, 8);
+        for (int i = 0; i < acExtraN; ++i)
+        {
+            Il2CppString *as = SNewStr(acExtra[i]);
+            if (as) pushPath((Il2CppObject *)as);
+        }
+    }
 
     uint32_t bcdUidLog = SObjReadable(bcd) ? *(const uint32_t *)((const char *)bcd + 0x6C) : 0;
     uint32_t tokUidLog = SObjReadable(tokBcd) ? *(const uint32_t *)((const char *)tokBcd + 0x6C) : 0;
@@ -5875,12 +6104,41 @@ static void SampleBattleSnapshot()
     {
         SbLock();
         g_unitN = 0;
+        g_stageEnemyN = 0;
+        g_stageRouteN = 0;
+        if (g_tileMapBc != nullptr || g_mapW != 0 || g_mapH != 0)
+        {
+            g_tileMapBc = nullptr;
+            g_mapW = 0;
+            g_mapH = 0;
+            g_tileHasValidTerrain = 0;
+            g_tileFirstSampleMs = 0;
+            g_tileLastSampleMs = 0;
+            g_mapIsAutoChess = 0;
+            g_mapViewValid = 0;
+            g_tileVer++;
+        }
         SbUnlock();
         return;
     }
 
-    // 1. 若未缓存本题地图格网，读 Map.Tiles2D
+    const unsigned long nowMs = GetTickCount();
+    bool isAc = false;
+    if (g_mBcIsAutoChess)
+        isAc = UnboxBoolVal(ir::Invoke(g_mBcIsAutoChess, bc, nullptr));
+
+    // 1. 采样地图格网（支持常规关卡动态初始化延迟重试 + 卫戍协议 64x48 大地图与回合刷新）
+    bool needSampleTiles = false;
     if (g_tileMapBc != bc)
+        needSampleTiles = true;
+    else if (!g_tileHasValidTerrain)
+        needSampleTiles = true;
+    else if (g_tileFirstSampleMs != 0 && (nowMs - g_tileFirstSampleMs) < 3500 && (nowMs - g_tileLastSampleMs) >= 500)
+        needSampleTiles = true;
+    else if (isAc && (nowMs - g_tileLastSampleMs) >= 1500)
+        needSampleTiles = true;
+
+    if (needSampleTiles)
     {
         void *map = *(void **)((const char *)bc + g_offBcMap);
         void *t2d = SObjReadable(map) ? *(void **)((const char *)map + g_offMapTiles2d) : nullptr;
@@ -5892,8 +6150,8 @@ static void SampleBattleSnapshot()
             if (SObjReadable(tArr) && w > 0 && h > 0 && w * h <= SB_MAX_TILES)
             {
                 void **tp = (void **)((const char *)tArr + 0x20);
-                SbTileSnap tmp[SB_MAX_TILES];
-                memset(tmp, 0, sizeof(tmp));
+                const int tot = w * h;
+                memset(g_tmpTiles, 0, (size_t)tot * sizeof(SbTileSnap));
                 auto callInt = [](MethodInfo *m, void *obj) -> int {
                     if (!m || !obj) return 0;
                     Il2CppObject *r = ir::Invoke(m, obj, nullptr);
@@ -5914,6 +6172,8 @@ static void SampleBattleSnapshot()
                     }
                     return false;
                 };
+                int validTerrainCnt = 0;
+                int bldR0 = h, bldR1 = -1, bldC0 = w, bldC1 = -1;
                 for (int r = 0; r < h; ++r)
                 {
                     for (int c = 0; c < w; ++c)
@@ -5926,27 +6186,176 @@ static void SampleBattleSnapshot()
                         }
                         else tile = tp[r * w + c];
                         if (!SObjReadable(tile)) continue;
-                        SbTileSnap &s = tmp[r * w + c];
+                        SbTileSnap &s = g_tmpTiles[r * w + c];
                         s.h    = (unsigned char)callInt(g_mTileGetH, tile);
                         s.bld  = (unsigned char)callInt(g_mTileGetBld, tile);
                         s.pass = (unsigned char)callInt(g_mTileGetPass, tile);
+                        if (s.h > 0 || s.bld > 0 || s.pass > 0) ++validTerrainCnt;
                         if (callBool(g_mTileIsStart, tile)) s.kind = 1;
                         else if (callBool(g_mTileIsEnd, tile)) s.kind = 2;
                         else if (g_mTileGetKey)
                         {
                             Il2CppObject *ks = ir::Invoke(g_mTileGetKey, tile, nullptr);
-                            char kb[32] = { 0 };
+                            char kb[48] = { 0 };
                             SCsToUtf8((Il2CppString *)ks, kb, sizeof(kb));
-                            if (strstr(kb, "hole")) s.kind = 3;
+                            if (strstr(kb, "telin") || strstr(kb, "rabbithole_in")) s.kind = 4;
+                            else if (strstr(kb, "telout") || strstr(kb, "rabbithole_out")) s.kind = 5;
+                            else if (strstr(kb, "hole")) s.kind = 3;
+                        }
+                        if (s.bld > 0 || s.kind == 1 || s.kind == 2)
+                        {
+                            if (r < bldR0) bldR0 = r;
+                            if (r > bldR1) bldR1 = r;
+                            if (c < bldC0) bldC0 = c;
+                            if (c > bldC1) bldC1 = c;
                         }
                     }
                 }
+
+                // 卫戍协议：计算己方棋盘区域包围盒（本区缩放）
+                int viewValid = 0, vr0 = 0, vr1 = h - 1, vc0 = 0, vc1 = w - 1;
+                if (isAc && g_kAcGameMgr)
+                {
+                    void *acMgr = SReadSingleton(g_kAcGameMgr);
+                    void *dc    = SObjReadable(acMgr) ? *(void **)((const char *)acMgr + 0x40) : nullptr;
+                    void *am    = SObjReadable(acMgr) ? *(void **)((const char *)acMgr + 0x70) : nullptr;
+                    if (SObjReadable(dc) && SObjReadable(am) && g_mAcGetPlayerArea && g_mAcGetAreaRects)
+                    {
+                        int selfIdx = *(const int *)((const char *)dc + 0x38);
+                        void *pa[1] = { &selfIdx };
+                        Il2CppObject *arObj = ir::Invoke(g_mAcGetPlayerArea, am, pa);
+                        if (arObj && ir::Api().il2cpp_object_unbox)
+                        {
+                            int area = *(const int *)ir::Api().il2cpp_object_unbox(arObj);
+                            void *ra[1] = { &area };
+                            void *rectList = ir::Invoke(g_mAcGetAreaRects, am, ra);
+                            if (SObjReadable(rectList))
+                            {
+                                void *items = *(void **)((const char *)rectList + 0x10);
+                                int sz = *(const int *)((const char *)rectList + 0x18);
+                                if (SObjReadable(items) && sz > 0 && sz < 32)
+                                {
+                                    int r0 = h, r1 = -1, c0 = w, c1 = -1;
+                                    // 用 Rect(x, y, width, height) 推导区域并用 InArea 自检行列轴向
+                                    bool swapAxis = false;
+                                    if (g_mAcInArea)
+                                    {
+                                        const float *f0 = (const float *)((const char *)items + 0x20);
+                                        int testR1 = (int)(f0[1] + f0[3] * 0.5f);
+                                        int testC1 = (int)(f0[0] + f0[2] * 0.5f);
+                                        struct { int row; int col; } gp1 = { testR1, testC1 };
+                                        struct { int row; int col; } gp2 = { testC1, testR1 };
+                                        void *ia1[2] = { &area, &gp1 };
+                                        void *ia2[2] = { &area, &gp2 };
+                                        bool ok1 = UnboxBoolVal(ir::Invoke(g_mAcInArea, am, ia1));
+                                        bool ok2 = (!ok1) ? UnboxBoolVal(ir::Invoke(g_mAcInArea, am, ia2)) : false;
+                                        if (!ok1 && ok2) swapAxis = true;
+                                    }
+                                    for (int ri = 0; ri < sz; ++ri)
+                                    {
+                                        const float *rf = (const float *)((const char *)items + 0x20 + ri * 16);
+                                        int x0 = (int)(rf[0] + 0.001f);
+                                        int y0 = (int)(rf[1] + 0.001f);
+                                        int x1 = (int)(rf[0] + rf[2] - 0.001f);
+                                        int y1 = (int)(rf[1] + rf[3] - 0.001f);
+                                        int tr0 = swapAxis ? x0 : y0;
+                                        int tr1 = swapAxis ? x1 : y1;
+                                        int tc0 = swapAxis ? y0 : x0;
+                                        int tc1 = swapAxis ? y1 : x1;
+                                        if (tr0 < r0) r0 = tr0;
+                                        if (tr1 > r1) r1 = tr1;
+                                        if (tc0 < c0) c0 = tc0;
+                                        if (tc1 > c1) c1 = tc1;
+                                    }
+                                    if (r1 >= r0 && c1 >= c0)
+                                    {
+                                        vr0 = r0 - 1; if (vr0 < 0) vr0 = 0;
+                                        vr1 = r1 + 1; if (vr1 >= h) vr1 = h - 1;
+                                        vc0 = c0 - 1; if (vc0 < 0) vc0 = 0;
+                                        vc1 = c1 + 1; if (vc1 >= w) vc1 = w - 1;
+                                        viewValid = 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (!viewValid && bldR1 >= bldR0 && bldC1 >= bldC0)
+                    {
+                        vr0 = bldR0 > 0 ? bldR0 - 1 : 0;
+                        vr1 = bldR1 + 1 < h ? bldR1 + 1 : h - 1;
+                        vc0 = bldC0 > 0 ? bldC0 - 1 : 0;
+                        vc1 = bldC1 + 1 < w ? bldC1 + 1 : w - 1;
+                        viewValid = 1;
+                    }
+                }
+
                 SbLock();
+                bool changed = (g_tileMapBc != bc || g_mapW != w || g_mapH != h ||
+                                g_mapIsAutoChess != (isAc ? 1 : 0) ||
+                                g_mapViewValid != viewValid ||
+                                g_mapViewR0 != vr0 || g_mapViewR1 != vr1 ||
+                                g_mapViewC0 != vc0 || g_mapViewC1 != vc1 ||
+                                memcmp(g_tiles, g_tmpTiles, (size_t)tot * sizeof(SbTileSnap)) != 0);
+                if (g_tileMapBc != bc) g_tileFirstSampleMs = nowMs;
                 g_tileMapBc = bc;
+                g_tileLastSampleMs = nowMs;
                 g_mapW = w;
                 g_mapH = h;
-                memcpy(g_tiles, tmp, (size_t)(w * h) * sizeof(SbTileSnap));
+                g_mapIsAutoChess = isAc ? 1 : 0;
+                g_mapViewValid = viewValid;
+                g_mapViewR0 = vr0; g_mapViewR1 = vr1;
+                g_mapViewC0 = vc0; g_mapViewC1 = vc1;
+                g_tileHasValidTerrain = (validTerrainCnt > 0) ? 1 : 0;
+                memcpy(g_tiles, g_tmpTiles, (size_t)tot * sizeof(SbTileSnap));
+                if (changed) g_tileVer++;
                 SbUnlock();
+
+                // 同步采样本关原版路线（map->m_routes）供自定义波次可视化选择
+                void *routesArr = *(void **)((const char *)map + g_offMapRoutes);
+                if (SObjReadable(routesArr))
+                {
+                    int rCnt = *(const int *)((const char *)routesArr + 0x18);
+                    void **rPtrs = (void **)((const char *)routesArr + 0x20);
+                    SbStageRoute tmpR[SB_STAGE_ROUTE_MAX];
+                    int rn = 0;
+                    for (int ri = 0; ri < rCnt && ri < SB_STAGE_ROUTE_MAX; ++ri)
+                    {
+                        void *rt = rPtrs[ri];
+                        if (!SObjReadable(rt)) continue;
+                        void *rd = *(void **)((const char *)rt + 0x18); // Route.m_data
+                        if (!SObjReadable(rd)) continue;
+                        SbStageRoute &sr = tmpR[rn];
+                        memset(&sr, 0, sizeof(sr));
+                        sr.motion    = *(const int *)((const char *)rd + 0x10);
+                        sr.startR    = *(const int *)((const char *)rd + 0x14);
+                        sr.startC    = *(const int *)((const char *)rd + 0x18);
+                        sr.endR      = *(const int *)((const char *)rd + 0x1C);
+                        sr.endC      = *(const int *)((const char *)rd + 0x20);
+                        sr.allowDiag = *((const unsigned char *)rd + 0x40) ? 1 : 0;
+                        void *cpArr  = *(void **)((const char *)rd + 0x38);
+                        if (SObjReadable(cpArr))
+                        {
+                            int cpCnt = *(const int *)((const char *)cpArr + 0x18);
+                            void **cpPtrs = (void **)((const char *)cpArr + 0x20);
+                            for (int ci = 0; ci < cpCnt && sr.cpN < SB_ROUTE_CP_MAX; ++ci)
+                            {
+                                void *cp = cpPtrs[ci];
+                                if (!SObjReadable(cp)) continue;
+                                SbRouteCpSnap &sc = sr.cps[sr.cpN++];
+                                sc.type = *(const int *)((const char *)cp + 0x10);
+                                sc.time = *(const float *)((const char *)cp + 0x14);
+                                sc.row  = *(const int *)((const char *)cp + 0x18);
+                                sc.col  = *(const int *)((const char *)cp + 0x1C);
+                            }
+                        }
+                        ++rn;
+                    }
+                    SbLock();
+                    g_stageRouteN = rn;
+                    if (rn > 0) memcpy(g_stageRoutes, tmpR, (size_t)rn * sizeof(SbStageRoute));
+                    SbUnlock();
+                    Log("[sb] 采样本关原版路线 %d 条", rn);
+                }
             }
         }
     }
@@ -6214,6 +6623,18 @@ void ArkSandboxReady()
         g_offBcUnitMgr         = SFieldOff(g_kBc, "<unitManager>k__BackingField", 0x2C0);
         g_mBcCreateRuntimeInst = findMethodWithParam0(g_kBc, "CreateRuntimeInstance", 9, "AdvancedCharacterInst");
         g_mBcGetDeck           = findMethodWithParam0(g_kBc, "GetDeck", 1, "PlayerSide");
+        g_mBcWithdraw          = SFindMethod(g_kBc, "PlayerOp_Withdraw", 1);
+        g_mBcIsAutoChess       = SFindMethod(g_kBc, "get_isAutoChessMode", 0);
+    }
+    g_kAcGameMgr = SFindClass("Torappu.Battle.AutoChess.AutoChessGameManager", "Torappu.Battle.AutoChess", "AutoChessGameManager");
+    {
+        Il2CppClass *kAm = SFindClass("Torappu.Battle.AutoChess.AutoChessMapAreaManager", "Torappu.Battle.AutoChess", "AutoChessMapAreaManager");
+        if (kAm)
+        {
+            g_mAcGetPlayerArea = SFindMethod(kAm, "GetPlayerBattleArea", 1);
+            g_mAcGetAreaRects  = SFindMethod(kAm, "GetAreaRects", 1);
+            g_mAcInArea        = SFindMethod(kAm, "InArea", 2);
+        }
     }
     g_kUm = SFindClass("Torappu.Battle.UnitManager", "Torappu.Battle", "UnitManager");
     if (g_kUm)
@@ -6503,7 +6924,6 @@ void ArkSandboxReady()
     MethodInfo *mVerifyDbg = kTo ? SFindMethod(kTo, "VerifyTarget", 2) : nullptr;
     if (kTo || ga)
     {
-        // TargetOptions 为 ValueType，MethodInfo->methodPointer 可能是装箱包装 thunk，直连 RVA 确保拦截到全部未装箱调用
         hookDirectRva(nullptr, 0xA978D0, (void *)DetourTargetOptionsInit, &g_origTargetOptionsInit);
         hookDirectRva(mVerifyDbg, 0xA97AF0, (void *)DetourTargetVerify, &g_origTargetVerify);
         hookDirectRva(kTo ? SFindMethod(kTo, "VerifyTargetWithPlayerSide", 2) : nullptr, 0xA979F0, (void *)DetourTargetVerifyPs, &g_origTargetVerifyPs);
@@ -6676,11 +7096,17 @@ void ArkSandboxPump()
         SbCastSkillReq req = g_castSkillReq;
         ExecuteCastSkillReqOnGameThread(req);
     }
+    if (safe && InterlockedExchange(&g_unitActReq.pending, 0))
+    {
+        SbUnitActReq req = g_unitActReq;
+        ExecuteUnitActReqOnGameThread(req);
+    }
 
     if (safe)
     {
         MaintainDummiesAndPersist();
         MaintainDuelLoop();
+        MaintainCustomWaves();
     }
 
     // 仅当最近 4.5s 内有网页轮询时才每 250ms 刷新一次小地图快照
@@ -6717,13 +7143,20 @@ int ArkWebSbStateJson(int includeTiles, char *out, int cap)
         "{\"live\":%d,\"freeze\":%d,\"wavePaused\":%d,\"tick\":%u,"
         "\"msg\":\"%s\","
         "\"duel\":{\"on\":%d,\"phase\":%d,\"hpMul\":%.2f,\"initSp\":%d,\"autoSk\":%d,\"blue\":%d,\"red\":%d,\"f1\":%d,\"f2\":%d,\"f3\":%d,\"f4\":%d},"
-        "\"map\":{\"w\":%d,\"h\":%d",
+        "\"map\":{\"w\":%d,\"h\":%d,\"ver\":%u,\"ac\":%d",
         live ? 1 : 0, g_stepFreeze ? 1 : 0, g_wavePaused ? 1 : 0, curTick,
         emsg,
         g_duelOn ? 1 : 0, g_duelPhase ? 1 : 0, g_duelHpMul, g_duelInitSpPct,
         (int)(InterlockedCompareExchange(&g_duelAutoSkill, 0, 0) & 0x1F),
         g_duelBlueAlive, g_duelRedAlive, g_duelFacAlive[1], g_duelFacAlive[2], g_duelFacAlive[3], g_duelFacAlive[4],
-        g_mapW, g_mapH);
+        g_mapW, g_mapH, g_tileVer, g_mapIsAutoChess);
+
+    if (g_mapViewValid && g_mapW > 0 && g_mapH > 0)
+    {
+        o += snprintf(out + o, (size_t)(cap - o),
+            ",\"view\":{\"r0\":%d,\"r1\":%d,\"c0\":%d,\"c1\":%d}",
+            g_mapViewR0, g_mapViewR1, g_mapViewC0, g_mapViewC1);
+    }
 
     if (includeTiles && g_mapW > 0 && g_mapH > 0)
     {
@@ -6958,7 +7391,1303 @@ int ArkWebSbCastSkill(uint32_t uid, const char *uidsCsv, const char *action, cha
     return ArkWebSbStateJson(0, out, cap);
 }
 
+int ArkWebSbUnitAction(uint32_t uid, const char *action, char *out, int cap)
+{
+    if (!uid || !action || !action[0]) return ArkWebSbStateJson(0, out, cap);
+    const LONG seq = SbMsgSeqNow();
+    g_unitActReq.uid = uid;
+    snprintf(g_unitActReq.action, sizeof(g_unitActReq.action), "%s", action);
+    InterlockedExchange(&g_unitActReq.pending, 1);
+    if (!SbWaitMsgSeq(seq, 400))
+        SetSbMsg("单位操作已排队，将在下一战斗帧生效（若已暂停请取消暂停）");
+    return ArkWebSbStateJson(0, out, cap);
+}
+
 bool ArkSandboxIsDuelActive()
 {
     return (g_duelOn != 0 || g_duelEntryN > 0);
+}
+
+void ArkSandboxRevokeAll()
+{
+    InterlockedExchange(&g_duelOn, 0);
+    InterlockedExchange(&g_duelPhase, 0);
+    InterlockedExchange(&g_stepFreeze, 0);
+    InterlockedExchange(&g_stepBudget, 0);
+    if (InterlockedExchange(&g_wavePaused, 0))
+        InterlockedExchange(&g_waveBlockSyncReq, 1);
+    if (InterlockedCompareExchange(&g_cwState, 0, 0) != 0)
+        InterlockedExchange(&g_cwState, 0);
+}
+
+// ================================================================
+// 自定义出怪波次引擎（Custom Wave Studio）
+// ================================================================
+namespace
+{
+static void SetCwMsg(const char *m)
+{
+    SbLock();
+    snprintf(g_cwMsg, sizeof(g_cwMsg), "%s", (m && m[0]) ? m : "");
+    SbUnlock();
+    SetSbMsg(m);
+}
+
+static void CwClearPreloadPin()
+{
+    if (g_cwPrePin) { ArkGcUnpin(g_cwPrePin); g_cwPrePin = 0; }
+    g_cwPreRes = nullptr;
+}
+
+static void CwOnNewBattle()
+{
+    InterlockedExchange(&g_cwState, 0);
+    InterlockedExchange(&g_cwCmdPending, 0);
+    CwClearPreloadPin();
+    SbLock();
+    g_cwCurWave = 0;
+    g_cwWaveElapsed = 0.0f;
+    g_cwLastTick = 0;
+    g_cwTotalSpawned = 0;
+    g_cwLoopCount = 0;
+    g_cwAliveN = 0;
+    g_cwWaveUidN = 0;
+    g_cwPreN = 0;
+    g_cwPreIdx = 0;
+    g_cwLoadedN = 0;
+    g_cwPreStartTest = 0;
+    for (int w = 0; w < g_cwWaveN && w < CW_MAX_WAVES; ++w)
+        for (int e = 0; e < g_cwWaves[w].entryN && e < CW_MAX_ENTRIES; ++e)
+            g_cwWaves[w].entries[e].spawned = 0;
+    SbUnlock();
+}
+
+static bool CwKeyAlreadyLoaded(const char *key)
+{
+    if (!key || !key[0]) return true;
+    for (int i = 0; i < g_cwLoadedN; ++i)
+        if (strcmp(g_cwLoadedKeys[i], key) == 0) return true;
+    return false;
+}
+
+static void CwMarkKeyLoaded(const char *key)
+{
+    if (!key || !key[0] || CwKeyAlreadyLoaded(key)) return;
+    if (g_cwLoadedN < CW_MAX_PRELOAD)
+    {
+        snprintf(g_cwLoadedKeys[g_cwLoadedN], sizeof(g_cwLoadedKeys[0]), "%s", key);
+        ++g_cwLoadedN;
+    }
+}
+
+static bool EnsureEnemyInSchedulerMapLevel(void *sched, const char *key, int reqLevel, int *outMotion)
+{
+    if (outMotion) *outMotion = 0;
+    if (!SObjReadable(sched) || !key || !key[0]) return false;
+    if (reqLevel < 0)
+        return EnsureEnemyInSchedulerMap(sched, key, outMotion);
+
+    void *dict = *(void **)((const char *)sched + g_offSchedEnemyMap);
+    if (!SObjReadable(dict)) return false;
+    Il2CppString *ks = SNewStr(key);
+    if (!ks) return false;
+    void *db = SReadSingleton(g_kEnemyDb);
+    if (!SObjReadable(db) || !g_mEnemyDbTryGet)
+        return EnsureEnemyInSchedulerMap(sched, key, outMotion);
+
+    void *ed = nullptr;
+    auto tryLvl = [&](int lvl) -> void * {
+        int L = lvl;
+        void *outv = nullptr;
+        void *a[3] = { ks, &L, &outv };
+        Il2CppObject *r = ir::Invoke(g_mEnemyDbTryGet, db, a);
+        if (r && ir::Api().il2cpp_object_unbox)
+        {
+            const unsigned char *p = (const unsigned char *)ir::Api().il2cpp_object_unbox(r);
+            if (p && *p != 0 && SObjReadable(outv)) return outv;
+        }
+        return nullptr;
+    };
+    ed = tryLvl(reqLevel);
+    if (!SObjReadable(ed))
+    {
+        for (int l = reqLevel - 1; l >= 0 && !SObjReadable(ed); --l) ed = tryLvl(l);
+        for (int l = 0; l <= 5 && !SObjReadable(ed); ++l) ed = tryLvl(l);
+    }
+    if (!SObjReadable(ed))
+        return EnsureEnemyInSchedulerMap(sched, key, outMotion);
+
+    if (outMotion) *outMotion = *(const int *)((const char *)ed + 0x34);
+
+    void *hb = nullptr;
+    if (g_kEnemyHbDb)
+    {
+        MethodInfo *mHbData = SFindMethod(g_kEnemyHbDb, "get_data", 0);
+        Il2CppObject *grp = mHbData ? ir::Invoke(mHbData, nullptr, nullptr) : nullptr;
+        if (!SObjReadable(grp))
+        {
+            void *hbInst = SReadSingleton(g_kEnemyHbDb);
+            MethodInfo *mInst = SObjReadable(hbInst) ? SFindMethod(*(Il2CppClass **)hbInst, "get_instData", 0) : nullptr;
+            if (mInst) grp = ir::Invoke(mInst, hbInst, nullptr);
+        }
+        if (SObjReadable(grp))
+        {
+            void *hbDict = *(void **)((const char *)grp + 0x18);
+            if (SObjReadable(hbDict))
+            {
+                MethodInfo *mTryHb = SFindMethod(*(Il2CppClass **)hbDict, "TryGetValue", 2);
+                void *hbOut = nullptr;
+                void *ha[2] = { ks, &hbOut };
+                Il2CppObject *hr = mTryHb ? ir::Invoke(mTryHb, hbDict, ha) : nullptr;
+                if (hr && ir::Api().il2cpp_object_unbox)
+                {
+                    const unsigned char *p = (const unsigned char *)ir::Api().il2cpp_object_unbox(hr);
+                    if (p && *p != 0 && SObjReadable(hbOut)) hb = hbOut;
+                }
+            }
+        }
+    }
+
+    Il2CppClass *kDict = *(Il2CppClass **)dict;
+    struct SbEnemyItemVal { void *data; void *handbook; float delayToBorn; int pad; };
+    SbEnemyItemVal val = { ed, hb, 0.0f, 0 };
+    MethodInfo *mSet = SFindMethod(kDict, "set_Item", 2);
+    if (!mSet) mSet = SFindMethod(kDict, "Add", 2);
+    if (!mSet) return false;
+    void *sa[2] = { ks, &val };
+    ir::Invoke(mSet, dict, sa);
+    return true;
+}
+
+static Il2CppObject *BuildCustomRouteEx(void *sched, int motion, int allowDiag,
+                                        int startR, int startC, int endR, int endC,
+                                        const SbCwCp *cps, int cpN)
+{
+    Il2CppApi &api = ir::Api();
+    if (!SObjReadable(sched) || !g_mGenRoute || !g_kRouteData || !g_kCpData ||
+        !api.il2cpp_object_new || !api.il2cpp_array_new)
+        return nullptr;
+
+    Il2CppObject *rd = api.il2cpp_object_new(g_kRouteData);
+    if (!rd) return nullptr;
+    if (g_mRouteDataCtor) ir::Invoke(g_mRouteDataCtor, rd, nullptr);
+
+    struct GridPosVal { int row, col; };
+    struct Vec2Val { float x, y; };
+    GridPosVal gpStart = { startR, startC };
+    GridPosVal gpEnd   = { endR, endC };
+    Vec2Val zeroV2     = { 0.0f, 0.0f };
+
+    *(int *)((char *)rd + 0x10) = (motion == 1) ? 1 : 0;
+    memcpy((char *)rd + 0x14, &gpStart, sizeof(gpStart));
+    memcpy((char *)rd + 0x1C, &gpEnd, sizeof(gpEnd));
+    memcpy((char *)rd + 0x24, &zeroV2, sizeof(zeroV2));
+    memcpy((char *)rd + 0x2C, &zeroV2, sizeof(zeroV2));
+    *((unsigned char *)rd + 0x40) = allowDiag ? 1 : 0;
+    *((unsigned char *)rd + 0x41) = 0;
+    *((unsigned char *)rd + 0x42) = 0;
+    *((unsigned char *)rd + 0x43) = (cpN > 0) ? 1 : 0;
+
+    // 规范化传送动作：若存在未配对的 进传送(1)，把其后一点升级为 出传送(2) 或在终点现身
+    SbCwCp norm[CW_MAX_CPS];
+    int nCnt = 0;
+    bool disappeared = false;
+    if (cps && cpN > 0)
+    {
+        for (int i = 0; i < cpN && nCnt < CW_MAX_CPS; ++i)
+        {
+            norm[nCnt] = cps[i];
+            if (disappeared && norm[nCnt].act != 2)
+                norm[nCnt].act = 2;
+            if (norm[nCnt].act == 1) disappeared = true;
+            else if (norm[nCnt].act == 2) disappeared = false;
+            ++nCnt;
+        }
+    }
+    const bool needAppearAtEnd = disappeared;
+
+    int totalSlots = 0;
+    for (int i = 0; i < nCnt; ++i)
+    {
+        if (norm[i].act == 1)
+        {
+            totalSlots += 2; // MOVE + DISAPPEAR
+            if (norm[i].waitSec > 0.05f) ++totalSlots;
+        }
+        else if (norm[i].act == 2)
+        {
+            totalSlots += 1; // APPEAR_AT_POS
+            if (norm[i].waitSec > 0.05f) ++totalSlots;
+        }
+        else
+        {
+            totalSlots += 1; // MOVE
+            if (norm[i].waitSec > 0.05f) ++totalSlots;
+        }
+    }
+    if (needAppearAtEnd) ++totalSlots;
+
+    _Il2CppArray *arr = api.il2cpp_array_new(g_kCpData, (uintptr_t)totalSlots);
+    if (!arr) return nullptr;
+    void **slots = (void **)((char *)arr + 0x20);
+    int idx = 0;
+
+    auto makeCp = [&](int cpType, float wt, int r, int c) -> Il2CppObject * {
+        Il2CppObject *cp = api.il2cpp_object_new(g_kCpData);
+        if (!cp) return nullptr;
+        if (g_mCpDataCtor) ir::Invoke(g_mCpDataCtor, cp, nullptr);
+        GridPosVal gp = { r, c };
+        *(int *)((char *)cp + 0x10)   = cpType;
+        *(float *)((char *)cp + 0x14) = wt;
+        memcpy((char *)cp + 0x18, &gp, sizeof(gp));
+        memcpy((char *)cp + 0x20, &zeroV2, sizeof(zeroV2));
+        *((unsigned char *)cp + 0x28) = 0;
+        *(float *)((char *)cp + 0x2C) = 0.0f;
+        return cp;
+    };
+
+    for (int i = 0; i < nCnt; ++i)
+    {
+        if (norm[i].act == 1)
+        {
+            Il2CppObject *cMove = makeCp(0 /*MOVE*/, 0.0f, norm[i].row, norm[i].col);
+            Il2CppObject *cDis  = makeCp(5 /*DISAPPEAR*/, 0.0f, norm[i].row, norm[i].col);
+            if (!cMove || !cDis) return nullptr;
+            slots[idx++] = cMove;
+            slots[idx++] = cDis;
+            if (norm[i].waitSec > 0.05f)
+            {
+                Il2CppObject *cWt = makeCp(1 /*WAIT_FOR_SECONDS*/, norm[i].waitSec, norm[i].row, norm[i].col);
+                if (!cWt) return nullptr;
+                slots[idx++] = cWt;
+            }
+        }
+        else if (norm[i].act == 2)
+        {
+            Il2CppObject *cApp = makeCp(6 /*APPEAR_AT_POS*/, 0.0f, norm[i].row, norm[i].col);
+            if (!cApp) return nullptr;
+            slots[idx++] = cApp;
+            if (norm[i].waitSec > 0.05f)
+            {
+                Il2CppObject *cWt = makeCp(1 /*WAIT_FOR_SECONDS*/, norm[i].waitSec, norm[i].row, norm[i].col);
+                if (!cWt) return nullptr;
+                slots[idx++] = cWt;
+            }
+        }
+        else
+        {
+            Il2CppObject *cMove = makeCp(0 /*MOVE*/, 0.0f, norm[i].row, norm[i].col);
+            if (!cMove) return nullptr;
+            slots[idx++] = cMove;
+            if (norm[i].waitSec > 0.05f)
+            {
+                Il2CppObject *cWt = makeCp(1 /*WAIT_FOR_SECONDS*/, norm[i].waitSec, norm[i].row, norm[i].col);
+                if (!cWt) return nullptr;
+                slots[idx++] = cWt;
+            }
+        }
+    }
+    if (needAppearAtEnd)
+    {
+        Il2CppObject *cApp = makeCp(6 /*APPEAR_AT_POS*/, 0.0f, endR, endC);
+        if (!cApp) return nullptr;
+        slots[idx++] = cApp;
+    }
+    *(void **)((char *)rd + 0x38) = arr;
+
+    void *ga[1] = { rd };
+    Il2CppObject *route = ir::Invoke(g_mGenRoute, sched, ga);
+    return SObjReadable(route) ? route : nullptr;
+}
+
+static void ApplyCwEnemyStats(void *e, const SbCwEntryDef &ent)
+{
+    if (!SObjReadable(e)) return;
+    const bool hasAbsHp  = (ent.absHp  >= 1.0f);
+    const bool hasAbsAtk = (ent.absAtk >= 0.0f);
+    const bool hasAbsDef = (ent.absDef >= 0.0f);
+    const bool hasAbsRes = (ent.absRes >= 0.0f);
+    const bool hasAbsSpd = (ent.absSpd > 0.01f);
+    const bool modHp  = hasAbsHp  || (ent.hpMul > 0.01f && (ent.hpMul < 0.99f || ent.hpMul > 1.01f));
+    const bool modAtk = hasAbsAtk || (ent.atkMul > 0.01f && (ent.atkMul < 0.99f || ent.atkMul > 1.01f));
+    const bool modDef = hasAbsDef || (ent.defMul >= 0.0f && (ent.defMul < 0.99f || ent.defMul > 1.01f));
+    const bool modRes = hasAbsRes || (ent.resOvr >= 0.0f);
+    const bool modSpd = hasAbsSpd || (ent.spdMul > 0.01f && (ent.spdMul < 0.99f || ent.spdMul > 1.01f));
+    if (!modHp && !modAtk && !modDef && !modRes && !modSpd) return;
+
+    void *attr = *(void **)((const char *)e + g_offEntAttr);
+    if (!SObjReadable(attr) || !g_mAttrOverwriteRaw || !g_mAttrGetVal) return;
+
+    auto readAttr = [&](int at) -> double {
+        int a = at;
+        void *pa[1] = { &a };
+        Il2CppObject *r = ir::Invoke(g_mAttrGetVal, attr, pa);
+        if (r && ir::Api().il2cpp_object_unbox)
+        {
+            const int64_t *vp = (const int64_t *)ir::Api().il2cpp_object_unbox(r);
+            if (vp) return (double)(*vp) / SB_FP_ONE;
+        }
+        return 0.0;
+    };
+    auto ow = [&](int at, double val, unsigned char ref) {
+        int64_t fp = (int64_t)(val * SB_FP_ONE);
+        void *a[3] = { &at, &fp, &ref };
+        ir::Invoke(g_mAttrOverwriteRaw, attr, a);
+    };
+
+    const int lastMod = modSpd ? 6 : (modRes ? 3 : (modDef ? 2 : (modAtk ? 1 : (modHp ? 0 : -1))));
+
+    double newMaxHp = -1.0;
+    if (modHp)
+    {
+        if (hasAbsHp)
+        {
+            newMaxHp = (double)ent.absHp * (double)(ent.hpMul > 0.01f ? ent.hpMul : 1.0f);
+            if (newMaxHp < 1.0) newMaxHp = 1.0;
+            ow(0 /*MAX_HP*/, newMaxHp, lastMod == 0 ? 1 : 0);
+        }
+        else
+        {
+            double baseHp = readAttr(0);
+            if (baseHp <= 0.0 && g_mGetMaxHp)
+            {
+                Il2CppObject *r = ir::Invoke(g_mGetMaxHp, e, nullptr);
+                if (r && ir::Api().il2cpp_object_unbox)
+                {
+                    const int64_t *vp = (const int64_t *)ir::Api().il2cpp_object_unbox(r);
+                    if (vp && *vp > 0) baseHp = (double)(*vp) / SB_FP_ONE;
+                }
+            }
+            if (baseHp > 0.0)
+            {
+                newMaxHp = baseHp * (double)ent.hpMul;
+                if (newMaxHp < 1.0) newMaxHp = 1.0;
+                ow(0 /*MAX_HP*/, newMaxHp, lastMod == 0 ? 1 : 0);
+            }
+        }
+    }
+    if (modAtk)
+    {
+        double v = hasAbsAtk ? ((double)ent.absAtk * (double)(ent.atkMul > 0.01f ? ent.atkMul : 1.0f))
+                             : (readAttr(1) * (double)ent.atkMul);
+        if (v < 0.0) v = 0.0;
+        ow(1 /*ATK*/, v, lastMod == 1 ? 1 : 0);
+    }
+    if (modDef)
+    {
+        double v = hasAbsDef ? ((double)ent.absDef * (double)(ent.defMul >= 0.0f ? ent.defMul : 1.0f))
+                             : (readAttr(2) * (double)ent.defMul);
+        if (v < 0.0) v = 0.0;
+        ow(2 /*DEF*/, v, lastMod == 2 ? 1 : 0);
+    }
+    if (modRes)
+    {
+        double v = hasAbsRes ? (double)ent.absRes : (double)ent.resOvr;
+        if (v < 0.0) v = 0.0;
+        if (v > 100.0) v = 100.0;
+        ow(3 /*MAGIC_RESISTANCE*/, v, lastMod == 3 ? 1 : 0);
+    }
+    if (modSpd)
+    {
+        double v = hasAbsSpd ? ((double)ent.absSpd * (double)(ent.spdMul > 0.01f ? ent.spdMul : 1.0f))
+                             : (readAttr(6) * (double)ent.spdMul);
+        if (v < 0.05) v = 0.05;
+        if (v > 12.0) v = 12.0;
+        ow(6 /*MOVE_SPEED*/, v, 1);
+    }
+    if (newMaxHp > 0.0 && g_mSetHpDirectly)
+    {
+        int64_t hpFp = (int64_t)(newMaxHp * SB_FP_ONE);
+        void *ha[1] = { &hpFp };
+        ir::Invoke(g_mSetHpDirectly, e, ha);
+    }
+}
+
+static void CwRecordSpawnedUid(uint32_t uid, bool trackInWave)
+{
+    if (!uid) return;
+    if (g_cwAliveN < CW_MAX_ALIVE) g_cwAliveUids[g_cwAliveN++] = uid;
+    if (trackInWave && g_cwWaveUidN < CW_MAX_ALIVE) g_cwWaveUids[g_cwWaveUidN++] = uid;
+}
+
+static void CwPruneAliveUids()
+{
+    int w = 0;
+    for (int i = 0; i < g_cwAliveN; ++i)
+    {
+        void *u = FindUnitByUid(g_cwAliveUids[i]);
+        if (u) g_cwAliveUids[w++] = g_cwAliveUids[i];
+    }
+    g_cwAliveN = w;
+
+    int ww = 0;
+    for (int i = 0; i < g_cwWaveUidN; ++i)
+    {
+        void *u = FindUnitByUid(g_cwWaveUids[i]);
+        if (u) g_cwWaveUids[ww++] = g_cwWaveUids[i];
+    }
+    g_cwWaveUidN = ww;
+}
+
+static bool CwSpawnOne(void *sched, void *map, const SbCwEntryDef &ent,
+                       const SbCwRouteDef *overrideRt, bool trackInWave)
+{
+    if (!SObjReadable(sched) || !SObjReadable(map) || !g_mSpawnWithRoute || !ent.enemyKey[0])
+        return false;
+
+    int nativeMotion = 0;
+    if (!EnsureEnemyInSchedulerMapLevel(sched, ent.enemyKey, ent.level, &nativeMotion))
+    {
+        Log("[cw] EnemyDB 未找到 %s (lvl=%d)", ent.enemyKey, ent.level);
+        return false;
+    }
+
+    Il2CppObject *route = nullptr;
+    int startR = -1, startC = -1;
+    bool customBuilt = false;
+
+    const SbCwRouteDef *rtDef = overrideRt;
+    if (!rtDef && ent.routeType == 1 && ent.routeIdx >= 0 && ent.routeIdx < g_cwRouteN)
+        rtDef = &g_cwRoutes[ent.routeIdx];
+
+    if (rtDef)
+    {
+        int mot = (ent.motionOvr >= 0) ? ent.motionOvr : ((rtDef->motion >= 0) ? rtDef->motion : nativeMotion);
+        startR = rtDef->startR;
+        startC = rtDef->startC;
+        route = BuildCustomRouteEx(sched, mot, rtDef->allowDiag,
+                                   rtDef->startR, rtDef->startC, rtDef->endR, rtDef->endC,
+                                   rtDef->cps, rtDef->cpN);
+        if (!route && mot == 0)
+            route = BuildCustomRouteEx(sched, 1 /*FLY*/, rtDef->allowDiag,
+                                       rtDef->startR, rtDef->startC, rtDef->endR, rtDef->endC,
+                                       rtDef->cps, rtDef->cpN);
+        if (route) customBuilt = true;
+    }
+    else if (ent.routeType == 0)
+    {
+        void *routesArr = *(void **)((const char *)map + g_offMapRoutes);
+        if (SObjReadable(routesArr))
+        {
+            int rCnt = *(const int *)((const char *)routesArr + 0x18);
+            int idx = (ent.routeIdx >= 0 && ent.routeIdx < rCnt) ? ent.routeIdx : 0;
+            if (rCnt > 0)
+            {
+                int wantMot = (ent.motionOvr >= 0) ? ent.motionOvr : nativeMotion;
+                // 若未强制覆写移动方式且所选原生路线与敌人移动方式不匹配（如空中怪配到地面路线），
+                // 优先在本关原生路线中找同移动方式路线，否则基于原路线起终点构建匹配移动方式的路线。
+                if (ent.motionOvr < 0 && idx < g_stageRouteN && g_stageRoutes[idx].motion != wantMot)
+                {
+                    for (int ri = 0; ri < g_stageRouteN && ri < rCnt; ++ri)
+                    {
+                        if (g_stageRoutes[ri].motion == wantMot) { idx = ri; break; }
+                    }
+                }
+                if (wantMot >= 0 && idx < g_stageRouteN && g_stageRoutes[idx].motion != wantMot)
+                {
+                    const SbStageRoute &sr = g_stageRoutes[idx];
+                    SbCwCp tmpCps[CW_MAX_CPS];
+                    int cn = 0;
+                    for (int ci = 0; ci < sr.cpN && cn < CW_MAX_CPS; ++ci)
+                    {
+                        if (sr.cps[ci].type == 0)
+                        {
+                            tmpCps[cn].row = sr.cps[ci].row;
+                            tmpCps[cn].col = sr.cps[ci].col;
+                            tmpCps[cn].waitSec = 0.0f;
+                            tmpCps[cn].act = 0;
+                            ++cn;
+                        }
+                        else if (sr.cps[ci].type == 5)
+                        {
+                            if (cn > 0) tmpCps[cn - 1].act = 1;
+                            else
+                            {
+                                tmpCps[cn].row = sr.startR;
+                                tmpCps[cn].col = sr.startC;
+                                tmpCps[cn].waitSec = 0.0f;
+                                tmpCps[cn].act = 1;
+                                ++cn;
+                            }
+                        }
+                        else if (sr.cps[ci].type == 6)
+                        {
+                            tmpCps[cn].row = sr.cps[ci].row;
+                            tmpCps[cn].col = sr.cps[ci].col;
+                            tmpCps[cn].waitSec = 0.0f;
+                            tmpCps[cn].act = 2;
+                            ++cn;
+                        }
+                        else if (sr.cps[ci].type == 1 && cn > 0)
+                        {
+                            tmpCps[cn - 1].waitSec += sr.cps[ci].time;
+                        }
+                    }
+                    route = BuildCustomRouteEx(sched, wantMot, sr.allowDiag,
+                                               sr.startR, sr.startC, sr.endR, sr.endC, tmpCps, cn);
+                    startR = sr.startR; startC = sr.startC;
+                    if (route) customBuilt = true;
+                }
+                if (!route)
+                {
+                    void *rPtr = ((void **)((const char *)routesArr + 0x20))[idx];
+                    if (SObjReadable(rPtr)) route = (Il2CppObject *)rPtr;
+                }
+            }
+        }
+    }
+
+    // 兜底：取本关第一条原生路线
+    if (!route)
+    {
+        void *routesArr = *(void **)((const char *)map + g_offMapRoutes);
+        if (SObjReadable(routesArr) && *(const int *)((const char *)routesArr + 0x18) > 0)
+        {
+            void *r0 = ((void **)((const char *)routesArr + 0x20))[0];
+            if (SObjReadable(r0)) route = (Il2CppObject *)r0;
+        }
+    }
+    if (!route)
+    {
+        Log("[cw] 无法为 %s 构建有效路线", ent.enemyKey);
+        return false;
+    }
+
+    Il2CppString *ks = SNewStr(ent.enemyKey);
+    bool bTrue = true, bFalse = false;
+    void *sa[8] = { ks, route, &bTrue, &bFalse, &bFalse, &bTrue, &bFalse, &bFalse };
+    Il2CppObject *enemy = ir::Invoke(g_mSpawnWithRoute, sched, sa);
+    if (!SObjReadable(enemy))
+    {
+        Log("[cw] SpawnEnemyWithRoute 失败 key=%s", ent.enemyKey);
+        return false;
+    }
+    if (customBuilt && startR >= 0 && startC >= 0 && g_mSetGridPos)
+    {
+        struct { int row, col; } gp = { startR, startC };
+        void *pa[1] = { &gp };
+        ir::Invoke(g_mSetGridPos, enemy, pa);
+    }
+    ApplyCwEnemyStats(enemy, ent);
+    uint32_t uid = EntityUid(enemy);
+    CwRecordSpawnedUid(uid, trackInWave);
+    return true;
+}
+
+static void CwAddPreloadKey(const char *key)
+{
+    if (!key || !key[0]) return;
+    if (StageEnemyMapHas(key) || CwKeyAlreadyLoaded(key)) return;
+    for (int i = 0; i < g_cwPreN; ++i)
+        if (strcmp(g_cwPreKeys[i], key) == 0) return;
+    if (g_cwPreN < CW_MAX_PRELOAD)
+    {
+        snprintf(g_cwPreKeys[g_cwPreN], sizeof(g_cwPreKeys[0]), "%s", key);
+        ++g_cwPreN;
+    }
+}
+
+static void CwBeginRun(void *sched, void *map)
+{
+    (void)sched; (void)map;
+    g_cwCurWave = 0;
+    g_cwWaveElapsed = 0.0f;
+    g_cwLastTick = (int)g_tickCounter;
+    g_cwTotalSpawned = 0;
+    g_cwLoopCount = 0;
+    g_cwWaveUidN = 0;
+    int tot = 0;
+    for (int w = 0; w < g_cwWaveN && w < CW_MAX_WAVES; ++w)
+    {
+        for (int e = 0; e < g_cwWaves[w].entryN && e < CW_MAX_ENTRIES; ++e)
+        {
+            g_cwWaves[w].entries[e].spawned = 0;
+            tot += g_cwWaves[w].entries[e].count;
+        }
+    }
+    g_cwTotalToSpawn = tot;
+    if (g_cwBlockOrig)
+    {
+        InterlockedExchange(&g_wavePaused, 1);
+        InterlockedExchange(&g_waveBlockSyncReq, 1);
+    }
+    InterlockedExchange(&g_cwState, 2 /*RUNNING*/);
+    char msg[128];
+    snprintf(msg, sizeof(msg), "自定义波次已启动：共 %d 波 / %d 只敌人", g_cwWaveN, g_cwTotalToSpawn);
+    SetCwMsg(msg);
+    Log("[cw] %s", msg);
+}
+
+static void CwStartPreloadOrRun(void *sched, void *map, bool forTestOne)
+{
+    CwClearPreloadPin();
+    g_cwPreN = 0;
+    g_cwPreIdx = 0;
+    g_cwPreStartTest = forTestOne ? 1 : 0;
+
+    if (forTestOne)
+    {
+        CwAddPreloadKey(g_cwTestEntry.enemyKey);
+    }
+    else
+    {
+        for (int w = 0; w < g_cwWaveN && w < CW_MAX_WAVES; ++w)
+            for (int e = 0; e < g_cwWaves[w].entryN && e < CW_MAX_ENTRIES; ++e)
+                CwAddPreloadKey(g_cwWaves[w].entries[e].enemyKey);
+    }
+
+    if (g_cwPreN == 0)
+    {
+        if (forTestOne)
+        {
+            bool ok = CwSpawnOne(sched, map, g_cwTestEntry, g_cwTestHasCustomRoute ? &g_cwTestRoute : nullptr, false);
+            SetCwMsg(ok ? "已试刷 1 只测试敌人" : "试刷失败：请检查敌人代号或路线");
+        }
+        else
+        {
+            CwBeginRun(sched, map);
+        }
+        return;
+    }
+
+    InterlockedExchange(&g_cwState, 1 /*PRELOADING*/);
+    char msg[128];
+    snprintf(msg, sizeof(msg), "正在预加载跨关敌人资源 (0/%d)…", g_cwPreN);
+    SetCwMsg(msg);
+}
+
+static void CwStepPreload(void *sched, void *map)
+{
+    if (g_cwPreIdx >= g_cwPreN)
+    {
+        CwClearPreloadPin();
+        if (g_cwPreStartTest)
+        {
+            g_cwPreStartTest = 0;
+            InterlockedExchange(&g_cwState, 0);
+            bool ok = CwSpawnOne(sched, map, g_cwTestEntry, g_cwTestHasCustomRoute ? &g_cwTestRoute : nullptr, false);
+            SetCwMsg(ok ? "预加载完成，已试刷 1 只测试敌人" : "试刷失败：该敌人无可用资源或路线无效");
+        }
+        else
+        {
+            CwBeginRun(sched, map);
+        }
+        return;
+    }
+
+    const char *key = g_cwPreKeys[g_cwPreIdx];
+    if (!SObjReadable(g_cwPreRes))
+    {
+        if (!g_mEnemyResPath || (!g_mResLoadAsync && !g_mResLoad))
+        {
+            ++g_cwPreIdx;
+            return;
+        }
+        Il2CppString *ks = SNewStr(key);
+        void *pa[1] = { ks };
+        Il2CppObject *pathObj = ir::Invoke(g_mEnemyResPath, nullptr, pa);
+        char path[256] = { 0 };
+        SCsToUtf8((Il2CppString *)pathObj, path, sizeof(path));
+        if (!path[0])
+        {
+            Log("[cw] 跳过无模型路径敌人 %s", key);
+            ++g_cwPreIdx;
+            return;
+        }
+        Il2CppString *ps = SNewStr(path);
+        if (g_mResCheckExists && ps)
+        {
+            void *ca[1] = { ps };
+            Il2CppObject *cr = ir::Invoke(g_mResCheckExists, nullptr, ca);
+            const unsigned char *cp = (cr && ir::Api().il2cpp_object_unbox) ? (const unsigned char *)ir::Api().il2cpp_object_unbox(cr) : nullptr;
+            if (cp && *cp == 0)
+            {
+                Log("[cw] CheckExists=false 跳过 %s (%s)", key, path);
+                ++g_cwPreIdx;
+                return;
+            }
+        }
+        void *la[1] = { ps };
+        Il2CppObject *res = (ps && g_mResLoadAsync) ? ir::Invoke(g_mResLoadAsync, nullptr, la) : nullptr;
+        if (!SObjReadable(res))
+        {
+            if (ps && g_mResLoad)
+            {
+                Il2CppObject *syncObj = ir::Invoke(g_mResLoad, nullptr, la);
+                if (SObjReadable(syncObj)) CwMarkKeyLoaded(key);
+            }
+            ++g_cwPreIdx;
+            return;
+        }
+        CwClearPreloadPin();
+        g_cwPreRes = res;
+        g_cwPrePin = ArkGcPin((Il2CppObject *)res);
+        g_cwPreSince = GetTickCount();
+        char msg[128];
+        snprintf(msg, sizeof(msg), "正在预加载跨关敌人 (%d/%d)：%s…", g_cwPreIdx + 1, g_cwPreN, key);
+        SetCwMsg(msg);
+        return;
+    }
+
+    const unsigned long now = GetTickCount();
+    if (now - g_cwPreSince < 80) return;
+    bool done = false;
+    if (now - g_cwPreSince > 10000)
+    {
+        Log("[cw] 预加载超时跳过 %s", key);
+        done = true;
+    }
+    else
+    {
+        unsigned char loaded = *(const unsigned char *)((const char *)g_cwPreRes + 0x30);
+        if (!loaded)
+        {
+            MethodInfo *mDone = ir::ClassMethod(*(Il2CppClass **)g_cwPreRes, "get_isDone", 0);
+            if (mDone)
+            {
+                Il2CppObject *r = ir::Invoke(mDone, g_cwPreRes, nullptr);
+                if (r && ir::Api().il2cpp_object_unbox)
+                {
+                    const unsigned char *p = (const unsigned char *)ir::Api().il2cpp_object_unbox(r);
+                    loaded = (p && *p) ? 1 : 0;
+                }
+            }
+        }
+        if (loaded) { CwMarkKeyLoaded(key); done = true; }
+    }
+    if (done)
+    {
+        CwClearPreloadPin();
+        ++g_cwPreIdx;
+    }
+}
+
+static void MaintainCustomWaves()
+{
+    void *bc = SReadSingleton(g_kBc);
+    if (!SMonoAlive(bc)) return;
+    void *map   = *(void **)((const char *)bc + g_offBcMap);
+    void *sched = *(void **)((const char *)bc + g_offBcSched);
+    if (!SObjReadable(map) || !SObjReadable(sched)) return;
+
+    // 定期清理已阵亡/进蓝门的自定义敌人 UID
+    static int s_lastPruneTick = -1;
+    int curTick = (int)g_tickCounter;
+    if (curTick != s_lastPruneTick && (curTick % 6) == 0)
+    {
+        s_lastPruneTick = curTick;
+        if (g_cwAliveN > 0 || g_cwWaveUidN > 0) CwPruneAliveUids();
+    }
+
+    // 处理外部指令
+    LONG cmd = InterlockedExchange(&g_cwCmdPending, 0);
+    if (cmd == 1) // start
+    {
+        if (g_cwWaveN <= 0) { SetCwMsg("请先添加至少 1 个波次和敌人"); }
+        else CwStartPreloadOrRun(sched, map, false);
+    }
+    else if (cmd == 2) // pause
+    {
+        if (g_cwState == 2) { InterlockedExchange(&g_cwState, 3); SetCwMsg("自定义波次已暂停"); }
+    }
+    else if (cmd == 3) // resume
+    {
+        if (g_cwState == 3) { g_cwLastTick = curTick; InterlockedExchange(&g_cwState, 2); SetCwMsg("自定义波次继续出怪"); }
+    }
+    else if (cmd == 4) // stop
+    {
+        CwClearPreloadPin();
+        g_cwPreStartTest = 0;
+        InterlockedExchange(&g_cwState, 0);
+        SetCwMsg("自定义波次已停止");
+    }
+    else if (cmd == 5) // next_wave
+    {
+        if (g_cwState == 2 || g_cwState == 3)
+        {
+            if (g_cwCurWave + 1 < g_cwWaveN)
+            {
+                ++g_cwCurWave;
+                g_cwWaveElapsed = 0.0f;
+                g_cwWaveUidN = 0;
+                g_cwLastTick = curTick;
+                for (int e = 0; e < g_cwWaves[g_cwCurWave].entryN; ++e)
+                    g_cwWaves[g_cwCurWave].entries[e].spawned = 0;
+                char msg[96];
+                snprintf(msg, sizeof(msg), "已跳转至第 %d/%d 波", g_cwCurWave + 1, g_cwWaveN);
+                SetCwMsg(msg);
+            }
+            else if (g_cwLoop && g_cwWaveN > 0)
+            {
+                ++g_cwLoopCount;
+                g_cwCurWave = 0;
+                g_cwWaveElapsed = 0.0f;
+                g_cwWaveUidN = 0;
+                g_cwLastTick = curTick;
+                for (int w = 0; w < g_cwWaveN; ++w)
+                    for (int e = 0; e < g_cwWaves[w].entryN; ++e)
+                        g_cwWaves[w].entries[e].spawned = 0;
+                SetCwMsg("已进入下一轮循环第 1 波");
+            }
+            else
+            {
+                InterlockedExchange(&g_cwState, 4);
+                SetCwMsg("已是最后一波，全部波次结束");
+            }
+        }
+    }
+    else if (cmd == 6) // clear_spawned
+    {
+        int cleared = 0;
+        for (int i = 0; i < g_cwAliveN; ++i)
+        {
+            void *u = FindUnitByUid(g_cwAliveUids[i]);
+            if (u && g_mSuicide)
+            {
+                bool bTrue = true;
+                void *a[2] = { &bTrue, &bTrue };
+                ir::Invoke(g_mSuicide, u, a);
+                ++cleared;
+            }
+        }
+        g_cwAliveN = 0;
+        g_cwWaveUidN = 0;
+        char msg[96];
+        snprintf(msg, sizeof(msg), "已清空 %d 只自定义波次敌人", cleared);
+        SetCwMsg(msg);
+    }
+    else if (cmd == 7) // test_one
+    {
+        if (g_cwState == 1)
+        {
+            SetCwMsg("正在预加载中，请稍后再试刷");
+        }
+        else if (g_cwState == 2 || g_cwState == 3)
+        {
+            // 运行/暂停态且资源已就绪直接刷
+            if (StageEnemyMapHas(g_cwTestEntry.enemyKey) || CwKeyAlreadyLoaded(g_cwTestEntry.enemyKey))
+            {
+                bool ok = CwSpawnOne(sched, map, g_cwTestEntry, g_cwTestHasCustomRoute ? &g_cwTestRoute : nullptr, false);
+                SetCwMsg(ok ? "已试刷 1 只测试敌人" : "试刷失败");
+            }
+            else
+            {
+                SetCwMsg("请先停止当前波次再试刷未加载的跨关敌人");
+            }
+        }
+        else
+        {
+            CwStartPreloadOrRun(sched, map, true);
+        }
+    }
+
+    const LONG st = InterlockedCompareExchange(&g_cwState, 0, 0);
+    if (st == 1 /*PRELOADING*/)
+    {
+        CwStepPreload(sched, map);
+        return;
+    }
+    if (st != 2 /*RUNNING*/) return;
+
+    if (g_cwCurWave < 0 || g_cwCurWave >= g_cwWaveN)
+    {
+        InterlockedExchange(&g_cwState, 4);
+        SetCwMsg("全部自定义波次已完成");
+        return;
+    }
+
+    int dTicks = curTick - g_cwLastTick;
+    if (dTicks < 0) dTicks = 0;
+    if (dTicks > 30) dTicks = 30;
+    g_cwLastTick = curTick;
+    if (dTicks > 0) g_cwWaveElapsed += (float)dTicks / 30.0f;
+
+    SbCwWaveDef &wave = g_cwWaves[g_cwCurWave];
+    bool allDone = true;
+    int spawnedThisFrame = 0;
+    for (int ei = 0; ei < wave.entryN && ei < CW_MAX_ENTRIES; ++ei)
+    {
+        SbCwEntryDef &ent = wave.entries[ei];
+        if (ent.spawned >= ent.count) continue;
+        allDone = false;
+        const float interval = ent.intervalSec < 0.05f ? 0.05f : ent.intervalSec;
+        while (ent.spawned < ent.count && spawnedThisFrame < 6)
+        {
+            const float needT = wave.delaySec + ent.delaySec + (float)ent.spawned * interval;
+            if (g_cwWaveElapsed + 0.001f < needT) break;
+            CwSpawnOne(sched, map, ent, nullptr, true);
+            ++ent.spawned;
+            ++g_cwTotalSpawned;
+            ++spawnedThisFrame;
+        }
+        if (ent.spawned < ent.count) allDone = false;
+    }
+
+    if (allDone)
+    {
+        bool canAdvance = true;
+        if (wave.waitClear)
+        {
+            CwPruneAliveUids();
+            if (g_cwWaveUidN > 0) canAdvance = false;
+        }
+        if (canAdvance)
+        {
+            if (g_cwCurWave + 1 < g_cwWaveN)
+            {
+                ++g_cwCurWave;
+                g_cwWaveElapsed = 0.0f;
+                g_cwWaveUidN = 0;
+                for (int e = 0; e < g_cwWaves[g_cwCurWave].entryN; ++e)
+                    g_cwWaves[g_cwCurWave].entries[e].spawned = 0;
+                char msg[96];
+                snprintf(msg, sizeof(msg), "进入第 %d/%d 波", g_cwCurWave + 1, g_cwWaveN);
+                SetCwMsg(msg);
+            }
+            else if (g_cwLoop && g_cwWaveN > 0)
+            {
+                ++g_cwLoopCount;
+                g_cwCurWave = 0;
+                g_cwWaveElapsed = 0.0f;
+                g_cwWaveUidN = 0;
+                for (int w = 0; w < g_cwWaveN; ++w)
+                    for (int e = 0; e < g_cwWaves[w].entryN; ++e)
+                        g_cwWaves[w].entries[e].spawned = 0;
+                char msg[96];
+                snprintf(msg, sizeof(msg), "循环波次：开始第 %d 轮", g_cwLoopCount + 1);
+                SetCwMsg(msg);
+            }
+            else
+            {
+                InterlockedExchange(&g_cwState, 4 /*FINISHED*/);
+                SetCwMsg("全部自定义波次已出怪完成");
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 自定义波次文本解析 & Web API
+static bool ParseCwRouteLine(const char *line, SbCwRouteDef *out)
+{
+    if (!line || !line[0] || !out) return false;
+    memset(out, 0, sizeof(*out));
+    out->motion = -1;
+    const char *bar = strchr(line, '|');
+    char head[128] = { 0 };
+    if (bar)
+    {
+        size_t hl = (size_t)(bar - line);
+        if (hl >= sizeof(head)) hl = sizeof(head) - 1;
+        memcpy(head, line, hl);
+        head[hl] = 0;
+    }
+    else
+    {
+        snprintf(head, sizeof(head), "%s", line);
+    }
+    int mot = -1, diag = 1, sr = 0, sc = 0, er = 0, ec = 0;
+    if (sscanf(head, "%d,%d,%d,%d,%d,%d", &mot, &diag, &sr, &sc, &er, &ec) < 6) return false;
+    out->motion = mot;
+    out->allowDiag = diag ? 1 : 0;
+    out->startR = sr; out->startC = sc;
+    out->endR = er;   out->endC = ec;
+    out->cpN = 0;
+    if (bar && bar[1])
+    {
+        const char *p = bar + 1;
+        while (*p && out->cpN < CW_MAX_CPS)
+        {
+            const char *semi = strchr(p, ';');
+            char tok[48] = { 0 };
+            size_t tl = semi ? (size_t)(semi - p) : strlen(p);
+            if (tl >= sizeof(tok)) tl = sizeof(tok) - 1;
+            memcpy(tok, p, tl);
+            tok[tl] = 0;
+            int r = 0, c = 0, act = 0; float wt = 0.0f;
+            int got = sscanf(tok, "%d:%d:%f:%d", &r, &c, &wt, &act);
+            if (got >= 2)
+            {
+                out->cps[out->cpN].row = r;
+                out->cps[out->cpN].col = c;
+                out->cps[out->cpN].waitSec = (got >= 3 && wt > 0.0f) ? wt : 0.0f;
+                out->cps[out->cpN].act = (got >= 4 && act >= 0 && act <= 2) ? act : 0;
+                ++out->cpN;
+            }
+            if (!semi) break;
+            p = semi + 1;
+        }
+    }
+    return true;
+}
+
+static bool ParseCwEntryToken(const char *tok, SbCwEntryDef *out)
+{
+    if (!tok || !tok[0] || !out) return false;
+    memset(out, 0, sizeof(*out));
+    out->count = 1;
+    out->intervalSec = 1.5f;
+    out->delaySec = 0.0f;
+    out->routeType = 0;
+    out->routeIdx = 0;
+    out->level = -1;
+    out->hpMul = 1.0f;
+    out->atkMul = 1.0f;
+    out->defMul = 1.0f;
+    out->resOvr = -1.0f;
+    out->spdMul = 1.0f;
+    out->motionOvr = -1;
+    out->absHp = -1.0f;
+    out->absAtk = -1.0f;
+    out->absDef = -1.0f;
+    out->absRes = -1.0f;
+    out->absSpd = -1.0f;
+
+    // enemyKey,count,interval,delay,routeType,routeIdx,level,hpMul,atkMul,defMul,resOvr,spdMul,motionOvr[,absHp,absAtk,absDef,absRes,absSpd]
+    const char *p = tok;
+    int col = 0;
+    while (*p && col < 18)
+    {
+        const char *cm = strchr(p, ',');
+        char f[80] = { 0 };
+        size_t fl = cm ? (size_t)(cm - p) : strlen(p);
+        if (fl >= sizeof(f)) fl = sizeof(f) - 1;
+        memcpy(f, p, fl);
+        f[fl] = 0;
+        switch (col)
+        {
+            case 0: snprintf(out->enemyKey, sizeof(out->enemyKey), "%s", f); break;
+            case 1: out->count = atoi(f); break;
+            case 2: out->intervalSec = (float)atof(f); break;
+            case 3: out->delaySec = (float)atof(f); break;
+            case 4: out->routeType = atoi(f); break;
+            case 5: out->routeIdx = atoi(f); break;
+            case 6: out->level = atoi(f); break;
+            case 7: out->hpMul = (float)atof(f); break;
+            case 8: out->atkMul = (float)atof(f); break;
+            case 9: out->defMul = (float)atof(f); break;
+            case 10: out->resOvr = (float)atof(f); break;
+            case 11: out->spdMul = (float)atof(f); break;
+            case 12: out->motionOvr = atoi(f); break;
+            case 13: if (f[0]) out->absHp  = (float)atof(f); break;
+            case 14: if (f[0]) out->absAtk = (float)atof(f); break;
+            case 15: if (f[0]) out->absDef = (float)atof(f); break;
+            case 16: if (f[0]) out->absRes = (float)atof(f); break;
+            case 17: if (f[0]) out->absSpd = (float)atof(f); break;
+            default: break;
+        }
+        ++col;
+        if (!cm) break;
+        p = cm + 1;
+    }
+    if (!out->enemyKey[0]) return false;
+    if (out->count < 1) out->count = 1;
+    if (out->count > 200) out->count = 200;
+    if (out->intervalSec < 0.05f) out->intervalSec = 0.05f;
+    if (out->delaySec < 0.0f) out->delaySec = 0.0f;
+    if (out->hpMul <= 0.0f) out->hpMul = 1.0f;
+    if (out->atkMul <= 0.0f) out->atkMul = 1.0f;
+    if (out->defMul < 0.0f) out->defMul = 1.0f;
+    if (out->spdMul <= 0.0f) out->spdMul = 1.0f;
+    return true;
+}
+} // namespace
+
+int ArkWebSbCwStateJson(char *out, int cap)
+{
+    if (!out || cap <= 0) return 0;
+    g_lastWebPollMs = GetTickCount();
+    void *bc = SReadSingleton(g_kBc);
+    const bool live = SMonoAlive(bc);
+
+    SbLock();
+    char emsg[256];
+    SJsonEsc(emsg, sizeof(emsg), g_cwMsg);
+    int o = 0;
+    o += snprintf(out + o, (size_t)(cap - o),
+        "{\"live\":%d,\"state\":%d,\"curWave\":%d,\"waveN\":%d,\"waveElapsed\":%.1f,"
+        "\"totalToSpawn\":%d,\"totalSpawned\":%d,\"alive\":%d,\"waveAlive\":%d,"
+        "\"loop\":%d,\"loopCount\":%d,\"blockOrig\":%d,\"preDone\":%d,\"preTotal\":%d,"
+        "\"wavePaused\":%d,\"msg\":\"%s\",\"map\":{\"w\":%d,\"h\":%d},\"routes\":[",
+        live ? 1 : 0, (int)g_cwState, g_cwCurWave, g_cwWaveN, g_cwWaveElapsed,
+        g_cwTotalToSpawn, g_cwTotalSpawned, g_cwAliveN, g_cwWaveUidN,
+        g_cwLoop, g_cwLoopCount, g_cwBlockOrig, g_cwPreIdx, g_cwPreN,
+        g_wavePaused ? 1 : 0, emsg, g_mapW, g_mapH);
+
+    for (int i = 0; i < g_stageRouteN && o + 256 < cap; ++i)
+    {
+        const SbStageRoute &sr = g_stageRoutes[i];
+        o += snprintf(out + o, (size_t)(cap - o),
+            "%s{\"idx\":%d,\"m\":%d,\"diag\":%d,\"sr\":%d,\"sc\":%d,\"er\":%d,\"ec\":%d,\"cps\":[",
+            i ? "," : "", i, sr.motion, sr.allowDiag, sr.startR, sr.startC, sr.endR, sr.endC);
+        for (int ci = 0; ci < sr.cpN && o + 64 < cap; ++ci)
+        {
+            const SbRouteCpSnap &cp = sr.cps[ci];
+            o += snprintf(out + o, (size_t)(cap - o),
+                "%s{\"t\":%d,\"wt\":%.1f,\"r\":%d,\"c\":%d}",
+                ci ? "," : "", cp.type, cp.time, cp.row, cp.col);
+        }
+        o += snprintf(out + o, (size_t)(cap - o), "]}");
+    }
+    o += snprintf(out + o, (size_t)(cap - o), "]}");
+    SbUnlock();
+    return o;
+}
+
+int ArkWebSbCwPlan(const char *routesStr, const char *wavesStr, int blockOrig, int loop, int startNow, char *out, int cap)
+{
+    SbCwRouteDef *tmpRoutes = (SbCwRouteDef *)calloc(CW_MAX_ROUTES, sizeof(SbCwRouteDef));
+    SbCwWaveDef  *tmpWaves  = (SbCwWaveDef *)calloc(CW_MAX_WAVES, sizeof(SbCwWaveDef));
+    if (!tmpRoutes || !tmpWaves)
+    {
+        free(tmpRoutes);
+        free(tmpWaves);
+        SetCwMsg("内存分配失败");
+        return ArkWebSbCwStateJson(out, cap);
+    }
+    int rn = 0;
+    if (routesStr && routesStr[0])
+    {
+        const char *p = routesStr;
+        while (*p && rn < CW_MAX_ROUTES)
+        {
+            const char *nl = strchr(p, '\n');
+            char line[512] = { 0 };
+            size_t ll = nl ? (size_t)(nl - p) : strlen(p);
+            if (ll >= sizeof(line)) ll = sizeof(line) - 1;
+            memcpy(line, p, ll);
+            line[ll] = 0;
+            if (ll > 0 && line[ll - 1] == '\r') line[ll - 1] = 0;
+            if (ParseCwRouteLine(line, &tmpRoutes[rn])) ++rn;
+            if (!nl) break;
+            p = nl + 1;
+        }
+    }
+
+    int wn = 0;
+    int tot = 0;
+    char *line = (char *)malloc(16384);
+    if (wavesStr && wavesStr[0] && line)
+    {
+        const char *p = wavesStr;
+        while (*p && wn < CW_MAX_WAVES)
+        {
+            const char *nl = strchr(p, '\n');
+            size_t ll = nl ? (size_t)(nl - p) : strlen(p);
+            if (ll >= 16384) ll = 16383;
+            memcpy(line, p, ll);
+            line[ll] = 0;
+            if (ll > 0 && line[ll - 1] == '\r') line[ll - 1] = 0;
+
+            if (line[0])
+            {
+                SbCwWaveDef &w = tmpWaves[wn];
+                memset(&w, 0, sizeof(w));
+                const char *bar = strchr(line, '|');
+                if (bar)
+                {
+                    char hdr[64] = { 0 };
+                    size_t hl = (size_t)(bar - line);
+                    if (hl >= sizeof(hdr)) hl = sizeof(hdr) - 1;
+                    memcpy(hdr, line, hl);
+                    hdr[hl] = 0;
+                    float wd = 0.0f; int wc = 0;
+                    sscanf(hdr, "%f,%d", &wd, &wc);
+                    w.delaySec = wd > 0.0f ? wd : 0.0f;
+                    w.waitClear = wc ? 1 : 0;
+
+                    const char *ep = bar + 1;
+                    while (*ep && w.entryN < CW_MAX_ENTRIES)
+                    {
+                        const char *nb = strchr(ep, '|');
+                        char etok[256] = { 0 };
+                        size_t el = nb ? (size_t)(nb - ep) : strlen(ep);
+                        if (el >= sizeof(etok)) el = sizeof(etok) - 1;
+                        memcpy(etok, ep, el);
+                        etok[el] = 0;
+                        if (ParseCwEntryToken(etok, &w.entries[w.entryN]))
+                        {
+                            tot += w.entries[w.entryN].count;
+                            ++w.entryN;
+                        }
+                        if (!nb) break;
+                        ep = nb + 1;
+                    }
+                    if (w.entryN > 0) ++wn;
+                }
+            }
+            if (!nl) break;
+            p = nl + 1;
+        }
+    }
+    free(line);
+
+    SbLock();
+    g_cwRouteN = rn;
+    if (rn > 0) memcpy(g_cwRoutes, tmpRoutes, (size_t)rn * sizeof(SbCwRouteDef));
+    g_cwWaveN = wn;
+    if (wn > 0) memcpy(g_cwWaves, tmpWaves, (size_t)wn * sizeof(SbCwWaveDef));
+    g_cwTotalToSpawn = tot;
+    if (blockOrig >= 0) g_cwBlockOrig = blockOrig ? 1 : 0;
+    if (loop >= 0) g_cwLoop = loop ? 1 : 0;
+    SbUnlock();
+    free(tmpRoutes);
+    free(tmpWaves);
+
+    if (startNow)
+    {
+        if (wn <= 0)
+        {
+            SetCwMsg("未检测到有效波次，请至少添加 1 组敌人");
+        }
+        else
+        {
+            const LONG seq = SbMsgSeqNow();
+            InterlockedExchange(&g_cwCmdPending, 1 /*start*/);
+            SbWaitMsgSeq(seq, 350);
+        }
+    }
+    else
+    {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "方案已同步：%d 条自定义路线 · %d 波 / %d 只敌人", rn, wn, tot);
+        SetCwMsg(msg);
+    }
+    return ArkWebSbCwStateJson(out, cap);
+}
+
+int ArkWebSbCwCtrl(const char *action, const char *testEntry, const char *testRoute, char *out, int cap)
+{
+    if (!action || !action[0]) return ArkWebSbCwStateJson(out, cap);
+    LONG code = 0;
+    if (!strcmp(action, "start"))              code = 1;
+    else if (!strcmp(action, "pause"))         code = 2;
+    else if (!strcmp(action, "resume"))        code = 3;
+    else if (!strcmp(action, "stop"))          code = 4;
+    else if (!strcmp(action, "next_wave"))     code = 5;
+    else if (!strcmp(action, "clear_spawned")) code = 6;
+    else if (!strcmp(action, "test_one"))
+    {
+        SbCwEntryDef te;
+        if (!ParseCwEntryToken(testEntry, &te))
+        {
+            SetCwMsg("试刷参数无效：请先选择敌人");
+            return ArkWebSbCwStateJson(out, cap);
+        }
+        SbCwRouteDef tr;
+        bool hasTr = (testRoute && testRoute[0] && ParseCwRouteLine(testRoute, &tr));
+        SbLock();
+        g_cwTestEntry = te;
+        g_cwTestHasCustomRoute = hasTr ? 1 : 0;
+        if (hasTr) g_cwTestRoute = tr;
+        SbUnlock();
+        code = 7;
+    }
+
+    if (code > 0)
+    {
+        const LONG seq = SbMsgSeqNow();
+        InterlockedExchange(&g_cwCmdPending, code);
+        SbWaitMsgSeq(seq, 350);
+    }
+    return ArkWebSbCwStateJson(out, cap);
 }

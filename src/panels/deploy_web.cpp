@@ -16,6 +16,7 @@
 #include "panels/rogue_lab.h"
 #include "panels/visual_lab.h"
 #include "panels/sandbox_lab.h"
+#include "panels/autochess_lab.h"
 #include "panels/graft_lab.h"
 #include "panels/battle_tools.h"
 #include "panels/deploy_web.h"
@@ -104,7 +105,7 @@ static void PortWritePref(int port)
 #define WEB_DEFAULT_PORT 8791
 #define WEB_JSON_MAX     (512 * 1024)
 #define WEB_REQ_MAX      8192
-#define WEB_BODY_MAX     8192
+#define WEB_BODY_MAX     65536
 
 static volatile LONG g_webStarted = 0;
 static volatile LONG g_webPort = WEB_DEFAULT_PORT;
@@ -245,7 +246,17 @@ static void HandleRequest(SOCKET s, const char *method, const char *path, const 
         return;
     }
     if (!strcmp(path, "/api/b/kill")) { ArkBattleKillAura();   RespondText(s, "200 OK", "ok"); return; }
-    if (!strcmp(path, "/api/b/win"))  { ArkBattleInstantWin(); RespondText(s, "200 OK", "ok"); return; }
+    if (!strcmp(path, "/api/b/win"))
+    {
+        if (ArkBattleInAutoChess())
+        {
+            RespondJson(s, "{\"ok\":false,\"msg\":\"卫戍协议禁止使用「立即胜利」（防卡死），清怪请改用「杀戮光环」\"}");
+            return;
+        }
+        ArkBattleInstantWin();
+        RespondJson(s, "{\"ok\":true,\"msg\":\"已下发：立即胜利\"}");
+        return;
+    }
 
     // 卡组 / 状态
     if (!strcmp(path, "/api/status"))
@@ -651,15 +662,6 @@ static void HandleRequest(SOCKET s, const char *method, const char *path, const 
         Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
         return;
     }
-    if (!strcmp(path, "/api/vis/fps"))
-    {
-        char ons[16] = { 0 }, vs[16] = { 0 };
-        if (!GetParam(body, "on", ons, sizeof(ons)))    GetParam(query, "on", ons, sizeof(ons));
-        if (!GetParam(body, "fps", vs, sizeof(vs)))    GetParam(query, "fps", vs, sizeof(vs));
-        const int n = ArkWebVisSetFps(ons[0] ? atoi(ons) : -1, vs[0] ? atoi(vs) : -1, big, WEB_JSON_MAX);
-        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
-        return;
-    }
     if (!strcmp(path, "/api/vis/home"))
     {
         auto optInt = [&](const char *k) -> int {
@@ -809,6 +811,130 @@ static void HandleRequest(SOCKET s, const char *method, const char *path, const 
         Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
         return;
     }
+    if (!strcmp(path, "/api/sb/unit_act"))
+    {
+        char us[24] = { 0 }, act[24] = { 0 };
+        if (!GetParam(body, "uid", us, sizeof(us)))       GetParam(query, "uid", us, sizeof(us));
+        if (!GetParam(body, "action", act, sizeof(act)))  GetParam(query, "action", act, sizeof(act));
+        uint32_t uid = us[0] ? (uint32_t)strtoul(us, nullptr, 10) : 0u;
+        const int n = ArkWebSbUnitAction(uid, act, big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/sb/cw_state"))
+    {
+        const int n = ArkWebSbCwStateJson(big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/sb/cw_plan"))
+    {
+        char *routesBuf = (char *)malloc(16384);
+        char *wavesBuf  = (char *)malloc(98304);
+        if (!routesBuf || !wavesBuf)
+        {
+            free(routesBuf); free(wavesBuf);
+            Respond(s, "500 Internal Server Error", "application/json; charset=utf-8", "{\"ok\":0}", 8);
+            return;
+        }
+        routesBuf[0] = 0; wavesBuf[0] = 0;
+        GetParam(body, "routes", routesBuf, 16384);
+        GetParam(body, "waves",  wavesBuf,  98304);
+        char bo[8] = { 0 }, lp[8] = { 0 }, st[8] = { 0 };
+        if (!GetParam(body, "blockOrig", bo, sizeof(bo))) GetParam(query, "blockOrig", bo, sizeof(bo));
+        if (!GetParam(body, "loop", lp, sizeof(lp)))      GetParam(query, "loop", lp, sizeof(lp));
+        if (!GetParam(body, "start", st, sizeof(st)))     GetParam(query, "start", st, sizeof(st));
+        const int n = ArkWebSbCwPlan(routesBuf, wavesBuf,
+                                     bo[0] ? atoi(bo) : -1,
+                                     lp[0] ? atoi(lp) : -1,
+                                     st[0] ? atoi(st) : 0,
+                                     big, WEB_JSON_MAX);
+        free(routesBuf);
+        free(wavesBuf);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/sb/cw_ctrl"))
+    {
+        char act[24] = { 0 }, ent[256] = { 0 }, rt[512] = { 0 };
+        if (!GetParam(body, "action", act, sizeof(act))) GetParam(query, "action", act, sizeof(act));
+        if (!GetParam(body, "entry", ent, sizeof(ent)))  GetParam(query, "entry", ent, sizeof(ent));
+        if (!GetParam(body, "route", rt, sizeof(rt)))    GetParam(query, "route", rt, sizeof(rt));
+        const int n = ArkWebSbCwCtrl(act, ent, rt, big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+
+    // 卫戍协议普通关测试（盟约/回合出怪数值）& 卫戍空降带特质/精锐
+    if (!strcmp(path, "/api/sb/ac_catalog"))
+    {
+        const int n = ArkWebAcCatalogJson(big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/sb/ac_norm_state"))
+    {
+        const int n = ArkWebAcNormalStateJson(big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/sb/ac_norm_cfg"))
+    {
+        char ons[12] = { 0 }, shs[12] = { 0 };
+        char *bBuf = (char *)malloc(8192);
+        if (!bBuf) { RespondText(s, "500 Internal Server Error", "oom"); return; }
+        bBuf[0] = 0;
+        if (!GetParam(body, "on", ons, sizeof(ons)))           GetParam(query, "on", ons, sizeof(ons));
+        if (!GetParam(body, "shareAll", shs, sizeof(shs)))     GetParam(query, "shareAll", shs, sizeof(shs));
+        bool hasBonds = GetParam(body, "bonds", bBuf, 8192) || GetParam(query, "bonds", bBuf, 8192);
+        const int n = ArkWebAcNormalCfg(ons[0] ? atoi(ons) : -1,
+                                        shs[0] ? atoi(shs) : -1,
+                                        hasBonds ? bBuf : nullptr,
+                                        big, WEB_JSON_MAX);
+        free(bBuf);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/sb/ac_round_enemies"))
+    {
+        char mid[64] = { 0 }, lid[96] = { 0 }, et[32] = { 0 };
+        char rs[16] = { 0 }, ps[16] = { 0 }, ns[16] = { 0 }, es[16] = { 0 };
+        if (!GetParam(query, "modeId", mid, sizeof(mid)))       GetParam(body, "modeId", mid, sizeof(mid));
+        if (!GetParam(query, "round", rs, sizeof(rs)))          GetParam(body, "round", rs, sizeof(rs));
+        if (!GetParam(query, "levelId", lid, sizeof(lid)))      GetParam(body, "levelId", lid, sizeof(lid));
+        if (!GetParam(query, "enemyType", et, sizeof(et)))      GetParam(body, "enemyType", et, sizeof(et));
+        if (!GetParam(query, "packIdx", ps, sizeof(ps)))        GetParam(body, "packIdx", ps, sizeof(ps));
+        if (!GetParam(query, "normIdx", ns, sizeof(ns)))        GetParam(body, "normIdx", ns, sizeof(ns));
+        if (!GetParam(query, "eliteIdx", es, sizeof(es)))       GetParam(body, "eliteIdx", es, sizeof(es));
+        const int rNum = rs[0] ? atoi(rs) : 0;
+        const int pIdx = ps[0] ? atoi(ps) : 0;
+        const int nIdx = ns[0] ? atoi(ns) : 0;
+        const int eIdx = es[0] ? atoi(es) : 0;
+        const int n = ArkWebAcRoundEnemiesJson(mid, rNum, lid, et, pIdx, nIdx, eIdx, big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
+    if (!strcmp(path, "/api/sb/ac_airdrop"))
+    {
+        char cid[64] = { 0 };
+        if (!GetParam(body, "chessId", cid, sizeof(cid))) GetParam(query, "chessId", cid, sizeof(cid));
+        auto optInt = [&](const char *k, int def) {
+            char v[24] = { 0 };
+            if (!GetParam(body, k, v, sizeof(v))) GetParam(query, k, v, sizeof(v));
+            return v[0] ? atoi(v) : def;
+        };
+        const int n = ArkWebAcAirdrop(cid,
+                                      optInt("golden", 0),
+                                      optInt("trait", 1),
+                                      optInt("maxStat", 0),
+                                      optInt("row", 0),
+                                      optInt("col", 0),
+                                      optInt("dir", 1),
+                                      optInt("team", 0),
+                                      big, WEB_JSON_MAX);
+        Respond(s, "200 OK", "application/json; charset=utf-8", big, n > 0 ? n : 0);
+        return;
+    }
 
     // 干员模组查询（UniEquipDB）
     if (!strcmp(path, "/api/equips"))
@@ -931,12 +1057,12 @@ static DWORD WINAPI WebConnThread(LPVOID param)
     }
     buf[len] = 0;
 
-    char method[8] = { 0 }, path[256] = { 0 }, query[512] = { 0 }, body[WEB_BODY_MAX] = { 0 };
+    char method[8] = { 0 }, path[256] = { 0 }, query[512] = { 0 };
     sscanf(buf, "%7s %255s", method, path);
     char *qm = strchr(path, '?');
     if (qm) { snprintf(query, sizeof(query), "%s", qm + 1); *qm = 0; }
     const char *hp = strstr(buf, "\r\n\r\n");
-    if (hp) snprintf(body, sizeof(body), "%s", hp + 4);
+    const char *body = hp ? (hp + 4) : "";
 
     HandleRequest(c, method, path, query, body, big);
 

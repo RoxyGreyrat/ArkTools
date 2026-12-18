@@ -15,6 +15,7 @@ int  ArkBattleStateJson(char *out, int cap);
 void ArkBattleSet(const char *key, float v);
 void ArkBattleKillAura();
 void ArkBattleInstantWin();
+bool ArkBattleInAutoChess();
 
 // 卫戍主题覆写总开关（面板/网页共用，落盘到 arktools_settings.ini 的 themeOn=）
 // 默认 0 = 关闭：主题一句都不写，完全按游戏原样。
